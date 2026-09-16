@@ -479,6 +479,7 @@ import {
 } from "./pi-agent-identity";
 import { adaptPiAppendCompaction } from "./pi-append-compaction";
 import {
+	PiContextBudget,
 	PI_CONTEXT_BUDGET,
 	PI_LATE_LKG_RECOVERY,
 	type PiContextBudget,
@@ -4871,7 +4872,13 @@ export function registerPiContextHandler(
 	pi: ExtensionAPI,
 	baseOptions: PiContextHandlerOptions,
 	cloneInheritance?: PiCloneInheritanceDeps,
-): ProviderRefusalCounts {
+): {
+	refusalCounts: ProviderRefusalCounts;
+	runContextPass: (
+		event: ContextEvent,
+		ctx: ExtensionContext,
+	) => Promise<{ messages: ContextEvent["messages"] } | undefined>;
+} {
 	const refusalCounts = new ProviderRefusalCounts();
 	const tagger = createTagger();
 	// Capture the lifetime before the guarded hook can wait for foreground admission.
@@ -8964,10 +8971,21 @@ export function registerPiContextHandler(
 			);
 		},
 	});
+	// A bound child is served by the registry facade, never through Pi's `context`
+	// hook: the facade hands a foreign ctx straight to this pass, so it must carry
+	// the budget the guarded registration would otherwise build around it.
+	const runContextPass = async (
+		event: ContextEvent,
+		ctx: ExtensionContext,
+	): Promise<{ messages: ContextEvent["messages"] } | undefined> => {
+		const budget = new PiContextBudget();
+		const result = await contextHandler(event, ctx, budget);
+		return result as { messages: ContextEvent["messages"] } | undefined;
+	};
 	log(
 		"[magic-context][pi] registered context handler (tagging + drops + nudges)",
 	);
-	return refusalCounts;
+	return { refusalCounts, runContextPass };
 }
 
 /**
