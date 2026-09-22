@@ -472,6 +472,7 @@ import {
 	writePendingPiSpawnedSession,
 } from "./pi-agent-identity";
 import { adaptPiAppendCompaction } from "./pi-append-compaction";
+import { isReducedSession } from "./pi-child-mode";
 import {
 	PiContextBudget,
 	PI_CONTEXT_BUDGET,
