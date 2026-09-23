@@ -60,6 +60,7 @@ import {
 } from "@magic-context/core/features/magic-context/memory/project-identity";
 import { detectOverflow } from "@magic-context/core/features/magic-context/overflow-detection";
 import { resolveSessionCacheTtl } from "@magic-context/core/features/magic-context/session-cache-ttl";
+import { runSessionProjectBackfill } from "@magic-context/core/features/magic-context/session-project-backfill";
 import type { ContextDatabase } from "@magic-context/core/features/magic-context/storage";
 import {
 	getOrCreateSessionMeta,
@@ -106,7 +107,6 @@ import {
 	claimConfigParseFailuresOnce,
 	formatConfigParseNotice,
 } from "@magic-context/core/shared/config-diagnostics";
-import { claimConfigWarningsNotice } from "@magic-context/core/shared/config-warning-surface";
 import {
 	claimStorageBackupWarningCheck,
 	getMagicContextStorageDir,
@@ -123,8 +123,6 @@ import {
 	sessionLog,
 } from "@magic-context/core/shared/logger";
 import {
-	findMalformedModelReferences,
-	formatMalformedModelReferencesNotice,
 	type ModelInput,
 	resolveHistorianModel,
 } from "@magic-context/core/shared/model-resolution";
@@ -166,12 +164,7 @@ import {
 	registerCtxStatusLifecycleSignal,
 	resolveSessionId,
 } from "./commands/pi-command-utils";
-import {
-	loadPiConfig,
-	loadPiConfigDetailed,
-	PROTECTED_TAGS_WARNING,
-} from "./config";
-import { ensurePiNativeConfigLink } from "./pi-native-config";
+import { loadPiConfig, loadPiConfigDetailed } from "./config";
 import {
 	abortInFlightHistorians,
 	awaitInFlightHistorians,
@@ -193,9 +186,7 @@ import {
 } from "./context-handler";
 import { piCtxReduceCallable } from "./ctx-reduce-callable-pi";
 import {
-	appendReminderToPiToolResult,
 	clearPiChannel1State,
-	isNestedPiToolResult,
 	markPiChannel1Reduced,
 	maybeChannel1ReminderForToolResult,
 	maybeDeliverChannel2Pi,
@@ -208,9 +199,10 @@ import {
 	unregisterPiDreamerProject,
 	validatePiDreamerModels,
 } from "./dreamer";
+import { loadDefaultPiSessionApi } from "./dreamer/pi-session-api";
 import {
+	backfillPiSessionActivity,
 	observePiMessageActivity,
-	runPiStartupSessionBackfills,
 } from "./dreamer/session-activity-pi";
 import { registerPiDroppedInputGuard } from "./dropped-input-guard-pi";
 import {
@@ -218,7 +210,6 @@ import {
 	shutdownPiProjectEmbeddings,
 } from "./embedding-bootstrap";
 import { registerPiFailClosedSurface } from "./fail-closed-pi";
-import { bindFreeTierNotice } from "./free-tier-notice";
 import { loadPiHostOverflowCheck } from "./host-overflow-check-pi";
 import { schedulePiAssistantIndexOnMessageEnd } from "./message-end-index-pi";
 import {
@@ -236,6 +227,11 @@ import {
 } from "./pi-agent-identity";
 import { bootPiRuntimeWithDeadline } from "./pi-boot-deadline";
 import {
+	ensureChildTagSentence,
+	narrowCatalogueForChild,
+	shouldLogTagSentence,
+} from "./pi-child-mode";
+import {
 	resolvePiUsableContextLimit,
 	resolvePiWindowGeometry,
 } from "./pi-context-limit";
@@ -245,6 +241,7 @@ import {
 } from "./pi-harness-kind";
 import { buildPiHistorianCommandOptions } from "./pi-historian-command-options";
 import { notePiLkgProviderUsage } from "./pi-lkg";
+import { ensurePiNativeConfigLink } from "./pi-native-config";
 import {
 	computePiPressure,
 	extractAssistantUsage,
@@ -267,6 +264,7 @@ import {
 	resolvePiProvenInputFloor,
 } from "./pi-proven-floor";
 import { abortInFlightRecomps, awaitInFlightRecomps } from "./pi-recomp-runner";
+import { isBoundChild, registerPiRegistry } from "./pi-registry";
 import {
 	armPiRecoveryForHostOverflowCompaction,
 	handlePiProviderFailure,
@@ -305,17 +303,12 @@ import {
 	createPiTodosCompleteTrigger,
 	type TodoOverlayUpdater,
 } from "./todo-capture-pi";
-import { registerPiRegistry } from "./pi-registry";
-import {
-	ensureChildTagSentence,
-	isReducedSession,
-	shouldLogTagSentence,
-} from "./pi-child-mode";
 import { registerMagicContextTools, syncCtxMemoryToolEnabled } from "./tools";
 import {
 	registerTodoOverlay,
 	registerTodoStateLifecycle,
 } from "./tools/todo-view-pi";
+import { createTodowriteTool } from "./tools/todowrite";
 
 registerStandalonePluginMarker(packageMetadata.version);
 
@@ -1356,9 +1349,58 @@ async function startPiMagicContextRuntime(
 		scheduleAfterBootQuiet(() => {
 			void (async () => {
 				try {
-					await runPiStartupSessionBackfills(database, PI_HARNESS_KIND, {
-						allowHomeProject,
-					});
+					let sessions:
+						| Array<{ sessionId: string; directory: string }>
+						| undefined;
+					await runSessionProjectBackfill(
+						database,
+						async (afterSessionId, limit) => {
+							if (!sessions) {
+								const api = await loadDefaultPiSessionApi();
+								const sessionsById = new Map<
+									string,
+									{ sessionId: string; directory: string }
+								>();
+								for (const session of (await api.listSessions()) as Array<{
+									id?: unknown;
+									cwd?: unknown;
+								}>) {
+									const sessionId =
+										typeof session?.id === "string" ? session.id : "";
+									const directory =
+										typeof session?.cwd === "string" ? session.cwd : "";
+									if (
+										sessionId &&
+										(!sessionsById.has(sessionId) || directory)
+									) {
+										sessionsById.set(sessionId, { sessionId, directory });
+									}
+								}
+								sessions = [...sessionsById.values()];
+							}
+							const offset =
+								afterSessionId === null
+									? 0
+									: sessions.findIndex(
+											(session) => session.sessionId === afterSessionId,
+										) + 1;
+							return sessions.slice(offset, offset + limit);
+						},
+						{ allowHomeProject },
+					);
+					const api = await loadDefaultPiSessionApi();
+					const paths = new Map<string, string>();
+					for (const session of (await api.listSessions()) as Array<{
+						id?: unknown;
+						path?: unknown;
+					}>) {
+						if (
+							typeof session.id === "string" &&
+							typeof session.path === "string"
+						)
+							paths.set(session.id, session.path);
+					}
+					await backfillPiSessionActivity(database, PI_HARNESS_KIND, paths);
 				} catch (err) {
 					warn(`[session-projects] background runner failed: ${err}`);
 				}
@@ -1485,7 +1527,6 @@ async function startPiMagicContextRuntime(
 		dreamerConfig: DreamerConfig | undefined;
 		dreamerEnabled: boolean;
 		configParseFailures: typeof configParseFailures;
-		configWarnings: string[];
 		cacheTtlConfigured: boolean;
 		hasDeprecatedProtectedTags: boolean;
 	};
@@ -1589,7 +1630,6 @@ async function startPiMagicContextRuntime(
 		cfg: MagicContextConfig,
 		loadMetadata: {
 			configParseFailures: typeof configParseFailures;
-			configWarnings: string[];
 			cacheTtlConfigured: boolean;
 			hasDeprecatedProtectedTags?: boolean;
 		},
@@ -1617,7 +1657,6 @@ async function startPiMagicContextRuntime(
 			dreamerConfig: resolveDreamerFromConfig(cfg),
 			dreamerEnabled: isDreamerRunnable(cfg),
 			configParseFailures: loadMetadata.configParseFailures,
-			configWarnings: loadMetadata.configWarnings,
 			cacheTtlConfigured: loadMetadata.cacheTtlConfigured,
 			hasDeprecatedProtectedTags:
 				loadMetadata.hasDeprecatedProtectedTags ?? false,
@@ -1650,7 +1689,6 @@ async function startPiMagicContextRuntime(
 			"";
 		const built = buildProjectDeps(dir, switchedIdentity, switchedConfig, {
 			configParseFailures: switchedLoad.configParseFailures,
-			configWarnings: switchedLoad.warnings,
 			cacheTtlConfigured: switchedLoad.cacheTtlConfigured,
 			hasDeprecatedProtectedTags: switchedLoad.hasDeprecatedProtectedTags,
 		});
@@ -1708,14 +1746,11 @@ async function startPiMagicContextRuntime(
 		project: ResolvedPiProjectDeps,
 	): void {
 		const registry = ctx.modelRegistry;
+		if (!registry) return;
 		try {
 			const live = liveReaderFor(project.projectDir, project.config).poll();
-			const checked = historianRunConfig(project.config, live.effective);
-			// A model setting without a provider is a config error, not a registry
-			// miss, so it is reported without waiting for the catalogue.
-			reportMalformedPiModelReferences(ctx, checked);
-			if (!registry) return;
 			modelChainsCheckedGeneration.set(project.projectDir, live.generation);
+			const checked = historianRunConfig(project.config, live.effective);
 			const historian = resolveHistorianFromConfig(
 				checked,
 				PI_HARNESS_KIND,
@@ -1798,28 +1833,6 @@ async function startPiMagicContextRuntime(
 		}
 	}
 	/**
-	 * Warn once per process for each distinct set of historian or dreamer model
-	 * settings that lack a provider. Pi shows it through `ui.notify`; a session
-	 * without UI (print or RPC mode) only gets the log line.
-	 */
-	function reportMalformedPiModelReferences(
-		ctx: PiModelChainReportContext,
-		config: MagicContextConfig,
-	): void {
-		const malformed = findMalformedModelReferences(config, PI_HARNESS_KIND);
-		if (malformed.length === 0) return;
-		const notice = formatMalformedModelReferencesNotice(malformed);
-		if (!loggedPiModelChainLines.has(notice)) {
-			loggedPiModelChainLines.add(notice);
-			warn(notice);
-		}
-		if (notifiedPiModelChainKeys.has(notice)) return;
-		if (ctx.hasUI && typeof ctx.ui?.notify === "function") {
-			notifiedPiModelChainKeys.add(notice);
-			ctx.ui.notify(notice, "warning");
-		}
-	}
-	/**
 	 * Re-run the chain report once a scheduled discovery refresh has settled.
 	 * Nothing from the scheduled pass is replayed: the session may have been
 	 * switched and the config reloaded while the await was open, so the
@@ -1872,7 +1885,6 @@ async function startPiMagicContextRuntime(
 		config,
 		{
 			configParseFailures,
-			configWarnings: warnings,
 			cacheTtlConfigured,
 			hasDeprecatedProtectedTags,
 		},
@@ -1950,7 +1962,13 @@ async function startPiMagicContextRuntime(
 	const todowriteEnabled = bootProjectDeps.config.todowrite.enabled;
 	const todowriteOverlayEnabled =
 		todowriteEnabled && bootProjectDeps.config.todowrite.overlay;
-	const onTodosComplete = createPiTodosCompleteTrigger(db);
+	// Built once, here, and handed to `registerMagicContextTools` so the root's tool and a
+	// bound child's offer are the *same* definition object rather than two from one factory.
+	// `.scratch/child-surface/` ticket 05: the child's tool can then never drift from the
+	// root's, and its `renderCall`/`renderResult` ride along uninvoked (a child has no UI).
+	const todowriteDefinition = todowriteEnabled
+		? createTodowriteTool()
+		: undefined;
 
 	// Register the agent-facing tools. Reuses the same business logic
 	// the OpenCode plugin uses (insertMemory, unifiedSearch, addNote, …)
@@ -1994,8 +2012,7 @@ async function startPiMagicContextRuntime(
 		resolveDreamerEnabled: (ctx) =>
 			resolveCurrentProjectDeps(ctx).dreamerEnabled,
 		todowriteEnabled,
-		todoOverlay: { update: (sessionId) => todoOverlay?.update(sessionId) },
-		onTodosComplete,
+		todowriteDefinition,
 		compactionOff,
 		promptSurface: registrationPromptSurface,
 		promptSurfaceRuntime,
@@ -2025,7 +2042,6 @@ async function startPiMagicContextRuntime(
 	pi.on("session_start", async (event, ctx) => {
 		const cloneSession = beginPiCloneSessionStart(event, ctx);
 		bindStaleBuildNotice(ctx, import.meta.url);
-		bindFreeTierNotice(ctx);
 		// Pi emits session_start for new, resumed, and reloaded sessions. Re-read
 		// this cwd's config before setting the active tools so a memory.enabled
 		// change takes effect at the next session without restarting Pi.
@@ -2069,19 +2085,6 @@ async function startPiMagicContextRuntime(
 			claimProtectedTagsDeprecationNoticeOnce()
 		) {
 			ctx.ui.notify(formatProtectedTagsDeprecationNotice(), "warning");
-		}
-		if (ctx.hasUI) {
-			// Parse failures and protected_tags have their own notices above.
-			const settingsNotice = claimConfigWarningsNotice(
-				current.configWarnings.filter(
-					(warning) =>
-						!warning.includes(PROTECTED_TAGS_WARNING) &&
-						!current.configParseFailures.some((failure) =>
-							warning.includes(failure.warning),
-						),
-				),
-			);
-			if (settingsNotice) ctx.ui.notify(settingsNotice, "warning");
 		}
 
 		// Inherit before saving cache-TTL preferences creates the child's metadata
@@ -2180,10 +2183,15 @@ async function startPiMagicContextRuntime(
 				const memoryEnabled =
 					resolveCurrentProjectDeps(ctx).config.memory.enabled;
 				const registered = new Set(pi.getAllTools().map((tool) => tool.name));
-				return [...registeredTools.keys()].filter(
+				const parentNames = [...registeredTools.keys()].filter(
 					(name) =>
 						registered.has(name) && (name !== "ctx_memory" || memoryEnabled),
 				);
+				// A bound child may call exactly what the registry's own child allowlist grants,
+				// intersected with what its parent may call — so "a child's catalogue is a subset
+				// of its parent's" is an intersection rather than a coincidence, and one constant
+				// feeds both `runTool` and this catalogue. `.scratch/child-surface/` ticket 04.
+				return narrowCatalogueForChild(parentNames, isBoundChild(ctx));
 			},
 			execute: async (name, params, ctx) => {
 				const definition = registeredTools.get(name);
@@ -2209,6 +2217,36 @@ async function startPiMagicContextRuntime(
 				);
 			},
 		},
+		// `.scratch/child-surface/` ticket 05: a bound child's todo capability, both halves in
+		// one value. `undefined` when the tool is disabled or nothing built it, so a shim never
+		// offers a child a tool whose state it cannot record.
+		childTodo: () =>
+			todowriteDefinition
+				? {
+						definition: todowriteDefinition,
+						capture: (message, ctx) => {
+							const sessionId = ctx?.sessionManager?.getSessionId?.();
+							if (!sessionId) return;
+							try {
+								capturePiTodowriteMessageIfCompatible({
+									db,
+									sessionId,
+									message,
+									// The tool is only offered when it is registered, so the capture
+									// is on by construction.
+									todowriteEnabled: true,
+									// Deliberately absent: a child has no UI, and this updater
+									// belongs to the *parent's* session — calling it would render a
+									// child's state in a root's overlay.
+									todoOverlay: undefined,
+									persist: true,
+								});
+							} catch (err) {
+								warn("childTodo: capture failed:", err);
+							}
+						},
+					}
+				: undefined,
 		registry: {
 			transformContext: async (event, ctx) => {
 				const sessionId = ctx?.sessionManager?.getSessionId?.();
@@ -2216,9 +2254,13 @@ async function startPiMagicContextRuntime(
 				// v2 ticket 05: Magic Context owns the wording that explains its own surface,
 				// so the tag sentence is added here for a bound child and nowhere else. A pass
 				// that returned nothing still leaves the messages to attach it to.
-				if (!isReducedSession(sessionId)) return result;
+				//
+				// `.scratch/child-surface/` ticket 04: reduced mode is the *binding*, resolved
+				// once here from the ctx — no parallel id-keyed mark, so a child bound without a
+				// session id (a resumed child) is served as a child too.
+				if (!isBoundChild(ctx)) return result;
 				const base = result ?? { messages: event.messages };
-				const withTagSentence = ensureChildTagSentence(base, sessionId);
+				const withTagSentence = ensureChildTagSentence(base, true);
 				// Say what happened rather than failing silently: an un-injected sentence on a
 				// bound child is a capability the child was granted and does not know about.
 				// Once per child, since injection runs on every pass by design (the header of
@@ -3063,31 +3105,15 @@ async function startPiMagicContextRuntime(
 				clearPiChannel1State(sessionId);
 				return;
 			}
-			// A result a script's call produced goes back to the script, not the
-			// model: it is left untouched and is not measured, so the reminder
-			// waits for the next result the model sees. A ctx_reduce a script ran
-			// still counts as the agent reducing.
-			const nested = isNestedPiToolResult(
-				event as { toolCallId?: unknown; parentToolCallId?: unknown },
-				PI_HARNESS_KIND,
-			);
-			if (nested && event.toolName === "ctx_reduce") {
-				markPiChannel1Reduced(sessionId, db);
-			}
-			const block = nested
-				? null
-				: maybeChannel1ReminderForToolResult({
-						db,
-						sessionId,
-						toolName: event.toolName,
-						content: event.content,
-					});
+			const block = maybeChannel1ReminderForToolResult({
+				db,
+				sessionId,
+				toolName: event.toolName,
+				content: event.content,
+			});
 			if (db) maybeDeliverChannel2Pi(pi, db, sessionId);
 			if (!block) return;
-			return appendReminderToPiToolResult(
-				event as typeof event & { structuredContent?: unknown },
-				block,
-			) as { content: typeof event.content; details?: unknown };
+			return { content: [...event.content, block] };
 		} catch (err) {
 			log(
 				`tool_result hook failed (continuing): ${err instanceof Error ? err.message : String(err)}`,

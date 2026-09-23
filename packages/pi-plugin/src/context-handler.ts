@@ -44,7 +44,6 @@ import {
 } from "@magic-context/core/features/magic-context/compartment-lease";
 import { isFailClosedBlockingError } from "@magic-context/core/features/magic-context/fail-closed-block";
 import { observeSessionProjectBinding } from "@magic-context/core/features/magic-context/memory/project-binding-notice";
-import { isReducedSession } from "./pi-child-mode";
 import {
 	isUsableProjectIdentity,
 	resolveProjectIdentityForSession,
@@ -486,7 +485,6 @@ import {
 	writePendingPiSpawnedSession,
 } from "./pi-agent-identity";
 import { adaptPiAppendCompaction } from "./pi-append-compaction";
-import { isReducedSession } from "./pi-child-mode";
 import {
 	PiContextBudget,
 	PI_CONTEXT_BUDGET,
@@ -582,6 +580,7 @@ import {
 	piFallbackRefusal,
 	pricePiTokenCounts,
 } from "./pi-raw-fallback";
+import { isBoundChild } from "./pi-registry";
 import { readPiRequestToolsFingerprint } from "./pi-request-tools";
 import {
 	labelPiNativeResponse,
@@ -7241,6 +7240,11 @@ export function registerPiContextHandler(
 					return undefined;
 				}
 			})();
+			// v2 ticket 02/03: a bound child is served in reduced mode. Note nudges exist to prompt
+			// the context owner, which a child is not, so they are withheld while compaction and the
+			// tag sentence stay. `.scratch/child-surface/` ticket 04 resolves this once, from the
+			// ctx: reduced mode *is* the binding, so it cannot disagree with who the registry serves.
+			const reduced = isBoundChild(ctx);
 			// Sticky reminders and the synthetic todo pair this pass adds or moves
 			// edit an earlier user or assistant message; the proactive thinking
 			// strip below needs to know.
@@ -7253,14 +7257,10 @@ export function registerPiContextHandler(
 			const tNoteNudges = performance.now();
 			try {
 				// Note nudges are primary-only (ARCHITECTURE.md, Session modes), and a bound
-				// child is not primary either: it is served in reduced mode (v2 ticket 02/03),
-				// so nudges — which exist to prompt the context owner — are withheld from it
-				// too, while compaction and the tag sentence stay.
-				if (
-					!options.compactionOff &&
-					!sessionMeta.isSubagent &&
-					!isReducedSession(sessionId)
-				) {
+				// child is not primary either: reduced mode *is* the binding, so nudges —
+				// which exist to prompt the context owner — are withheld from it too, while
+				// compaction and the tag sentence stay.
+				if (!options.compactionOff && !sessionMeta.isSubagent && !reduced) {
 					outputMessages = applyNoteNudges({
 						sessionId,
 						db: options.db,
@@ -7296,39 +7296,7 @@ export function registerPiContextHandler(
 				!options.compactionOff &&
 				!sessionMeta.isSubagent &&
 				result.prefixMutationAllowed &&
-				!isReducedSession(sessionId) &&
-				!budget.mayWait
-			) {
-				// The host just froze for most of its own time limit; a search would
-				// have to wait for a worker, and the host would drop this request.
-				try {
-					outputMessages = await runAutoSearchHintForPi({
-						sessionId,
-						db: options.db,
-						messages: outputMessages,
-						entryIds: strictEntryIds,
-						entryIdByRef: result.postCommitEntryIdByRef,
-						options: {
-							enabled: true,
-							scoreThreshold: options.autoSearch.scoreThreshold,
-							minPromptChars: options.autoSearch.minPromptChars,
-							projectPath: projectIdentity,
-						},
-						withoutSearch: true,
-					});
-				} catch (err) {
-					assertCurrentPass();
-					sessionLog(
-						sessionId,
-						`auto-search replay failed: ${err instanceof Error ? err.message : String(err)}`,
-					);
-				}
-			} else if (
-				options.autoSearch?.enabled &&
-				!options.compactionOff &&
-				!sessionMeta.isSubagent &&
-				result.prefixMutationAllowed &&
-				!isReducedSession(sessionId) &&
+				!reduced &&
 				budget.remainingWait() > PI_CONTEXT_BUDGET.searchMs
 			) {
 				guardSqliteTransformPass({
