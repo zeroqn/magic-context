@@ -111,8 +111,14 @@ export interface RegisterToolsOptions {
 	sessionScopedToolsDisabled?: boolean;
 	/** When false, omit Magic Context's Pi todowrite tool entirely. */
 	todowriteEnabled?: boolean;
-	todoOverlay?: TodoOverlayUpdater;
-	onTodosComplete?: (sessionId: string, toolCallId?: string) => void;
+	/**
+	 * The `todowrite` definition to register, when the caller already built one. `index.ts`
+	 * does, and offers the same object to a bound child (`zeroqn/pi`'s
+	 * `.scratch/child-surface/` ticket 05), so the root's tool and a child's offer can never
+	 * drift apart. Absent means build one here, which is what a caller with no child to serve
+	 * wants.
+	 */
+	todowriteDefinition?: ToolDefinition;
 	/** Main Pi entry registers /todos; lean subagent entries keep commands off. */
 	todowriteCommandEnabled?: boolean;
 	/** In compaction-off mode, omit ctx_reduce and keep the other Pi tools available. */
@@ -241,21 +247,13 @@ export function registerMagicContextTools(
 	}
 
 	if (opts.todowriteEnabled === true) {
-		// Hidden no-session children can use the tool, but have no durable
-		// session in which to record the list or trigger a note.
-		pi.registerTool(
-			createTodowriteTool(
-				opts.sessionScopedToolsDisabled
-					? undefined
-					: {
-							db: opts.db,
-							todowriteEnabled: opts.todowriteEnabled,
-							compactionOff: opts.compactionOff ?? false,
-							todoOverlay: opts.todoOverlay,
-							onTodosComplete: opts.onTodosComplete,
-						},
-			),
-		);
+		// `todowrite` parity with OpenCode. Pi-coding-agent has no built-in
+		// task list tool, so without this the synthetic-todowrite injector
+		// would never have anything to surface. The tool just captures the
+		// `todos` arg and echoes a pretty-printed JSON ack; `message_end`
+		// in index.ts snapshots `params.todos` into `session_meta.last_todo_state`
+		// for downstream synthesis. See `tools/todowrite.ts` header for rationale.
+		pi.registerTool(opts.todowriteDefinition ?? createTodowriteTool());
 		if (opts.todowriteCommandEnabled !== false) {
 			registerTodosCommand(pi);
 		}
