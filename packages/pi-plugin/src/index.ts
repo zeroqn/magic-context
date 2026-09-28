@@ -319,6 +319,11 @@ import { registerMagicContextTools, syncCtxMemoryToolEnabled } from "./tools";
 import {
 	registerTodoOverlay,
 	registerTodoStateLifecycle,
+	rememberTodowriteToolCallTodos,
+	setTodoSnapshot,
+	TODO_PRIORITIES,
+	TODO_STATUSES,
+	TODO_TOOL_NAME,
 } from "./tools/todo-view-pi";
 import { createTodowriteTool } from "./tools/todowrite";
 
@@ -536,6 +541,338 @@ export function persistPiMessageEndModelMeta(args: {
 		...(currentMeta.cacheTtl === cacheTtl ? {} : { cacheTtl }),
 		lastObservedModelKey: modelKey,
 	});
+}
+
+type TodoOverlayUpdater = { update: (sessionId?: string) => void };
+
+type CompatiblePiTodoCapture = {
+	normalized: string;
+	todos: Exclude<ReturnType<typeof parseTodos>, null>;
+};
+
+/**
+ * Some Pi users disable Magic Context's built-in `todowrite` and install a
+ * third-party tool with the same name. Capture stays interoperable when that
+ * tool emits Magic Context's exact todo shape, but it must fail closed for any
+ * other status or priority values so bad state never reaches synthetic replay.
+ *
+ * The shared normalizer keeps any status or priority string, as OpenCode's todo
+ * schema does, so Pi checks its own tool's enums here. Magic Context's Pi
+ * `todowrite` refuses a call outside them when it validates the arguments,
+ * which happens after both capture points see the call, so the agent's list
+ * did not change and the previous snapshot stays.
+ */
+function getCompatiblePiTodoCapture(
+	todos: unknown,
+): CompatiblePiTodoCapture | null {
+	if (!Array.isArray(todos)) return null;
+	if (!todos.every(hasPiTodowriteEnumValues)) return null;
+	const normalized = normalizeTodoStateJson(todos);
+	if (normalized === null) return null;
+	const parsed = parseTodos(todos);
+	if (parsed === null) return null;
+	return { normalized, todos: parsed };
+}
+
+/** True when an item's status and priority are values Pi's `todowrite` schema allows. */
+function hasPiTodowriteEnumValues(todo: unknown): boolean {
+	if (todo === null || typeof todo !== "object") return false;
+	const { status, priority } = todo as { status?: unknown; priority?: unknown };
+	return (
+		(TODO_STATUSES as readonly unknown[]).includes(status) &&
+		(priority === undefined ||
+			(TODO_PRIORITIES as readonly unknown[]).includes(priority))
+	);
+}
+
+function applyCompatiblePiTodoCapture(args: {
+	db: ContextDatabase;
+	sessionId: string;
+	todowriteEnabled: boolean;
+	todoOverlay?: TodoOverlayUpdater;
+	persist: boolean;
+	toolCallId?: string;
+	capture: CompatiblePiTodoCapture;
+}): void {
+	rememberTodowriteToolCallTodos(args.toolCallId, args.capture.todos);
+	if (args.todowriteEnabled) {
+		setTodoSnapshot(args.sessionId, args.capture.todos);
+		args.todoOverlay?.update(args.sessionId);
+	}
+	if (args.persist) {
+		updateSessionMeta(args.db, args.sessionId, {
+			lastTodoState: args.capture.normalized,
+		});
+	}
+}
+
+/**
+ * Capture a `todowrite` args.todos payload only when it matches Magic Context's
+ * exact todo enum contract. Third-party Pi extensions can reuse the same tool
+ * name, so incompatible shapes must not update `last_todo_state` or the
+ * transcript render cache.
+ */
+export function capturePiTodowriteArgsIfCompatible(args: {
+	db: ContextDatabase;
+	sessionId: string;
+	todos: unknown;
+	todowriteEnabled: boolean;
+	todoOverlay?: TodoOverlayUpdater;
+	persist: boolean;
+	toolCallId?: string;
+}): boolean {
+	const capture = getCompatiblePiTodoCapture(args.todos);
+	if (capture === null) return false;
+	applyCompatiblePiTodoCapture({ ...args, capture });
+	return true;
+}
+
+/**
+ * Scan an assistant `message_end` payload for the first compatible `todowrite`
+ * call. This keeps interop with third-party tools that share the name but only
+ * captures state when their payload matches Magic Context's todo enums exactly.
+ */
+export function capturePiTodowriteMessageIfCompatible(args: {
+	db: ContextDatabase;
+	sessionId: string;
+	message: unknown;
+	todowriteEnabled: boolean;
+	todoOverlay?: TodoOverlayUpdater;
+	persist: boolean;
+}): boolean {
+	const msg = args.message as { role?: unknown; content?: unknown } | undefined;
+	if (msg?.role !== "assistant" || !Array.isArray(msg.content)) {
+		return false;
+	}
+
+	for (const block of msg.content) {
+		if (!block || typeof block !== "object") continue;
+		const b = block as {
+			type?: unknown;
+			name?: unknown;
+			arguments?: unknown;
+		};
+		if (b.type !== "toolCall") continue;
+		if (typeof b.name !== "string") continue;
+		if (b.name !== "todowrite") continue;
+		const capture = getCompatiblePiTodoCapture(
+			(b.arguments as { todos?: unknown } | null | undefined)?.todos,
+		);
+		if (capture === null) continue;
+		applyCompatiblePiTodoCapture({ ...args, capture });
+		return true;
+	}
+
+	return false;
+}
+
+/**
+ * Magic Context's call-side effects, in one place, for **both** routes a call can take
+ * (wayfinder tickets 01/02 in zeroqn/pi's `.scratch/one-tool-surface/`).
+ *
+ * Pi's dispatch reaches these through the `tool_execution_*` handlers below. A code-mode cell reaches
+ * the same tool through the tool bridge's `execute` instead — and produces no pi event by that name,
+ * because the transcript block it leaves is `python`. So a body inlined in a handler ran for one route
+ * and was silently skipped for the other: `ctx_note`'s nudge clearing and `ctx_reduce`'s Channel-1
+ * mark were already unobserved in every bridged root session for exactly this reason, and the
+ * `todowrite` capture would have gone the same way the moment the tool was published.
+ *
+ * Both entry points therefore call these two functions, and the name-keyed knowledge lives here rather
+ * than twice: a name added here is wired for both routes at once, and a name neither entry point knows
+ * is a name neither route observes.
+ *
+ * Failure is swallowed by design. On the dispatch route this is opportunistic — a throw must not break
+ * the agent loop — and on the bridge route it must not take a cell down after its tool has run.
+ */
+export function observePiToolCallStart(args: {
+	db: ContextDatabase;
+	sessionId: string;
+	name: string;
+	args: unknown;
+	toolCallId?: string;
+	todowriteEnabled: boolean;
+	/**
+	 * Resolved by the *caller*, because it is a property of the session shape rather than of the call:
+	 * a caller serving a **bound child** passes `undefined` — a child has no UI, and this updater
+	 * belongs to the parent's session, so calling it would render a child's state in a root's overlay
+	 * (`.scratch/child-surface/` ticket 05).
+	 */
+	todoOverlay?: TodoOverlayUpdater;
+	compactionOff: boolean;
+}): void {
+	try {
+		if (args.name === "todowrite") {
+			const todos = (
+				args.args as { todos?: Array<{ status?: string }> } | undefined
+			)?.todos;
+			const sessionMeta = Array.isArray(todos)
+				? getOrCreateSessionMeta(args.db, args.sessionId)
+				: null;
+
+			// Synthetic-todowrite snapshot capture (Pi parity with OpenCode
+			// hook-handlers.ts:386-401). Persist normalized state on EVERY todowrite call so the
+			// transform-time injection path always has a current snapshot to replay on the next
+			// cache-busting pass. Render-safe: this only stores validated todos in shared session
+			// state and the local tool-call cache; it does not mutate Pi messages. Subagents skip —
+			// they do not get synthetic todowrite injection. Foreign Pi extensions can share the
+			// `todowrite` name, so only the exact Magic Context todo shape updates the stored
+			// snapshot.
+			capturePiTodowriteArgsIfCompatible({
+				db: args.db,
+				sessionId: args.sessionId,
+				todos,
+				todowriteEnabled: args.todowriteEnabled,
+				todoOverlay: args.todoOverlay,
+				persist: Boolean(sessionMeta && !sessionMeta.isSubagent),
+				toolCallId: args.toolCallId,
+			});
+
+			// `todos_complete` fires only when EVERY item is terminal (`completed` or `cancelled`):
+			// firing on every todowrite is too eager, since agents call it repeatedly during work to
+			// mark intermediate progress.
+			if (
+				Array.isArray(todos) &&
+				todos.length > 0 &&
+				todos.every((t) => t.status === "completed" || t.status === "cancelled")
+			) {
+				if (!args.compactionOff && sessionMeta && !sessionMeta.isSubagent) {
+					onNoteTrigger(args.db, args.sessionId, "todos_complete");
+				}
+			}
+		} else if (args.name === "ctx_note") {
+			// Any `ctx_note` action (read or write) means the agent already saw / acted on notes, so
+			// the pending sticky reminder for this session dies right away. Mirrors OpenCode's
+			// `if (typedInput.tool === "ctx_note") clearNoteNudgeState(...)`.
+			clearNoteNudgeTriggerAndCooldown(args.db, args.sessionId);
+		}
+	} catch (err) {
+		warn(`observePiToolCallStart(${args.name}) failed (continuing):`, err);
+	}
+}
+
+/**
+ * The call's *end*, which is where pi marks a `ctx_reduce` (see `observePiToolCallStart` for why this
+ * is one function for both routes).
+ *
+ * A cell-routed reduce is marked here *before* the `python` tool result reaches the Channel-1
+ * machinery, so that result is measured against a state that already knows a reduction happened — the
+ * same ordering the dispatch route has, where `tool_execution_end` precedes `tool_result`.
+ */
+export function observePiToolCallEnd(args: {
+	db: ContextDatabase;
+	sessionId: string;
+	name: string;
+	compactionOff: boolean;
+}): void {
+	try {
+		if (!args.compactionOff && args.name === "ctx_reduce") {
+			markPiChannel1Reduced(args.sessionId, args.db);
+		}
+	} catch (err) {
+		warn(`observePiToolCallEnd(${args.name}) failed (continuing):`, err);
+	}
+}
+
+/**
+ * Run one **cell-routed** call — a pi tool a code-mode cell reached through the tool bridge.
+ *
+ * This is the second entrance to the observers above, and a named function rather than a closure body
+ * so the wiring is testable: the factory's `bridge.execute` resolves nothing and delegates here, so a
+ * test drives the same function with the same arguments and "a cell-routed call is observed" is pinned
+ * by a test instead of by reading the factory.
+ *
+ * A name this instance holds no definition for is *answered* rather than thrown: the reader advertises
+ * what `execute` accepts, so it is unreachable through the bridge, and a disagreement must not take a
+ * cell down.
+ */
+export async function executePublishedToolCall(args: {
+	db: ContextDatabase;
+	name: string;
+	params: Record<string, unknown>;
+	ctx: ExtensionContext;
+	definitions: Map<string, ToolDefinition>;
+	todowriteEnabled: boolean;
+	todoOverlay?: TodoOverlayUpdater;
+	compactionOff: boolean;
+}): Promise<PiToolResult> {
+	const definition = args.definitions.get(args.name);
+	if (!definition) {
+		return {
+			content: [
+				{
+					type: "text" as const,
+					text: `Error: '${args.name}' is not available in this session.`,
+				},
+			],
+			details: undefined,
+		};
+	}
+
+	// A cell-routed call is a call: run the observers pi's dispatch would have run for this name, so
+	// the two routes cannot drift and no owner has to remember which of its effects live in `execute`
+	// and which in pi's dispatch (`.scratch/one-tool-surface/` tickets 01/02). The name-keyed knowledge
+	// lives in `observePiToolCall*`, so a name added there is wired for both routes at once.
+	const sessionId = args.ctx?.sessionManager?.getSessionId?.();
+	if (sessionId) {
+		observePiToolCallStart({
+			db: args.db,
+			sessionId,
+			name: args.name,
+			args: args.params,
+			// No pi component renders a cell's call, so there is no `toolCallId` for the render cache
+			// to key on — the shape the `message_end` capture route already passes, where
+			// `rememberTodowriteToolCallTodos` returns early.
+			toolCallId: undefined,
+			todowriteEnabled: args.todowriteEnabled,
+			// A bound child's call must not move the *root's* overlay: a child has no UI, and this
+			// updater belongs to the parent's session (`.scratch/child-surface/` ticket 05).
+			todoOverlay: isBoundChild(args.ctx) ? undefined : args.todoOverlay,
+			compactionOff: args.compactionOff,
+		});
+	}
+	try {
+		return await definition.execute(
+			`bridge-${args.name}-${Date.now()}`,
+			args.params,
+			undefined,
+			undefined,
+			args.ctx,
+		);
+	} finally {
+		// In `finally`, because pi also ends a tool that threw: its agent loop catches the error and
+		// emits `tool_execution_end` anyway, so the dispatch route's mark lands for a failing reduce
+		// too.
+		if (sessionId) {
+			observePiToolCallEnd({
+				db: args.db,
+				sessionId,
+				name: args.name,
+				compactionOff: args.compactionOff,
+			});
+		}
+	}
+}
+
+/**
+ * Whether the model needs Magic Context's own todo-list wording (wayfinder ticket 04 in
+ * `.scratch/one-tool-surface/`).
+ *
+ * Pi injects a tool's `snippet` and `promptGuidelines` **only while it is active**, so when the tool
+ * bridge's surface rule strips `todowrite` — because a cell can reach it, which is what *published*
+ * means — its four guidelines leave the prompt with it. Magic Context's ambient prompt is then the only
+ * place left to say the discipline, and this is the gate that makes that additive rather than
+ * duplicated: the wording appears exactly when pi's own has gone.
+ *
+ * The question is asked of pi's **active set** rather than of the publication policy, because the tool
+ * being *publishable* is not the fact that matters — the fact that matters is that it is no longer
+ * offered to the model. A session with no bridge entry, or a child, or a configuration that never
+ * strips it, keeps pi's own guidelines and gets nothing from here.
+ */
+export function isTodoListDisciplineNeeded(args: {
+	todowriteEnabled: boolean;
+	activeTools: readonly string[];
+}): boolean {
+	return args.todowriteEnabled && !args.activeTools.includes(TODO_TOOL_NAME);
 }
 
 function info(message: string, data?: unknown): void {
@@ -2749,6 +3086,13 @@ async function startPiMagicContextRuntime(
 					compactionOff,
 					sessionId ? { db, sessionId } : undefined,
 				),
+				// A published tool's discipline is the owner's to say: pi's own guidelines for
+				// `todowrite` go with the tool when the surface rule strips it, and this clause
+				// takes their place exactly then (`isTodoListDisciplineNeeded`).
+				todoListCallable: isTodoListDisciplineNeeded({
+					todowriteEnabled,
+					activeTools: pi.getActiveTools(),
+				}),
 				dreamerEnabled: effectiveProjectDeps.dreamerEnabled,
 				smartNotesEnabled: config.smart_notes.enabled,
 				temporalAwarenessEnabled: effectiveConfig.temporal_awareness ?? false,
