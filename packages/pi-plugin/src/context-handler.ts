@@ -472,10 +472,9 @@ import {
 } from "./pi-agent-identity";
 import { adaptPiAppendCompaction } from "./pi-append-compaction";
 import {
-	PiContextBudget,
 	PI_CONTEXT_BUDGET,
 	PI_LATE_LKG_RECOVERY,
-	type PiContextBudget,
+	PiContextBudget,
 	PiContextDeadlineError,
 	PiHistorianJoinDeadlineError,
 } from "./pi-context-budget";
