@@ -177,12 +177,12 @@ serveWorkerJobs<RawOrdinalWarmupInput>(async (input, port) => {
                 setHarness(input.harness ?? "opencode");
                 const [
                     { indexMessageInShortChunks, liveWritesOf },
-                    { configureContextDatabasePragmas },
+                    { applyContextJournalMode },
                 ] = await Promise.all([
                     import("../../features/magic-context/message-index-bounded"),
-                    import("../../shared/sqlite-context-pragmas"),
+                    import("../../features/magic-context/storage-db"),
                 ]);
-                configureContextDatabasePragmas(db);
+                applyContextJournalMode(db, input.path);
                 const writer = db;
                 const cancellation = input.indexCancellation
                     ? new Int32Array(input.indexCancellation)
