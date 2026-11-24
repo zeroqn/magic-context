@@ -1,7 +1,6 @@
 import type { MessagePort } from "node:worker_threads";
 import { setHarness } from "../../shared/harness";
 import { Database } from "../../shared/sqlite";
-import { configureContextDatabasePragmas } from "../../shared/sqlite-context-pragmas";
 import { exitOnWorkerClose, isWorkerCloseMessage } from "../../shared/worker-shutdown";
 import type { V2StoreReaderPool } from "../../v2/store-reader";
 import type { ChunkEmbeddingWorkerRequest } from "./chunk-embedding-writer";
@@ -19,7 +18,11 @@ import {
 } from "./git-commits/sweep-coordinator";
 import type { ReconcilePageInput, ReconcilePageObserver } from "./message-index-reconcile-worker";
 import { recordSessionProjectIdentity } from "./session-project-storage";
-import { enforceSchemaFence, LATEST_SUPPORTED_VERSION } from "./storage-db";
+import {
+    applyContextJournalMode,
+    enforceSchemaFence,
+    LATEST_SUPPORTED_VERSION,
+} from "./storage-db";
 
 export interface WriterJob {
     path: string;
@@ -45,7 +48,7 @@ export function runChunkEmbeddingWriter(
     const timeout =
         workerData.job === "fts-reconciliation" ? 0 : Math.max(0, Math.floor(workerData.timeout));
     db.exec(`PRAGMA busy_timeout=${timeout}; PRAGMA foreign_keys=ON`);
-    configureContextDatabasePragmas(db);
+    applyContextJournalMode(db, workerData.path);
     if (!workerData.job) tryInstallChunkScopeRepairTriggers(db);
     // Close this writable connection before the thread ends; see worker-shutdown.ts.
     let readers: V2StoreReaderPool | undefined;
