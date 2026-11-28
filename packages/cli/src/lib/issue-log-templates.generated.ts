@@ -1049,6 +1049,7 @@ const TEMPLATE_DATA = [
 "[magic-context] storage permission tightening failures=\x01: storage root link \x01: ENOENT\x021p",
 "channel2 ceiling nudge delivery skipped: claim no longer owned before send (state=\x01)",
 "[dreamer] retrospective: oversized timestamp cohort sessionIds=\x01 timestamp=\x01 skipped=\x01\x020s",
+"[magic-context] \x01 cannot be memory-mapped safely: ignoring sqlite.mmap_size_mb=\x01 for \x01\x022p",
 "[magic-context] embedding endpoint blocked: embedding endpoint is not a valid URL: \x01",
 "[session-projects] failed to make backfill lease retryable after discovery failed: \x01",
 "clone-inheritance: migrated compartments=\x01 tags=\x01 notes=\x01 facts=\x01 source=\x01 dest=\x01 reason=\x01\x024s,5s",
