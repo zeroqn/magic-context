@@ -95,6 +95,27 @@ Rust mode may serve raw input only when its conservative fit check succeeds;
 otherwise it refuses rather than replaying an unverified snapshot. These checks
 bound the recovery behavior, but they do not make the recent writes durable.
 
+## Stores on a mount where WAL cannot be trusted
+
+WAL needs a shared-memory region (`-shm`) every connection sees coherently, and fsync
+ordering that reaches the medium. A mount that only proxies the file across a VM
+boundary provides neither, so the failure there is not a lost commit but a damaged file
+(see `wal-filesystem.ts`). On such a mount — detected from the longest `/proc/self/mounts`
+entry containing the store, or assumed when `MAGIC_CONTEXT_JOURNAL_MODE=delete` — every
+write-capable opener keeps the store in the rollback journal with `synchronous=FULL`.
+
+Several harnesses may share that store. The conversion to `journal_mode=delete` needs the
+store quiet, so an opener that cannot make it holds its own writes (a write barrier every
+managed writer asserts, plus `query_only`) and keeps reading, then retries on a timer.
+The store converts as soon as every other connection pauses, and nothing has to be
+restarted to make that happen. A store that stays in WAL while a harness writes is the
+one state that must not occur: that is how concurrent instances damage the file.
+
+An opener that does not name its store path does not assert a journal mode at all — it
+cannot vouch for the filesystem under the file, and it used to be the way a shared store
+was put back into WAL after every opener that knew better had left it in the rollback
+journal.
+
 ## Session-scoped tables
 
 `SESSION_SCOPED_TABLES` in `storage-session-tables.ts` lists every table keyed by session, and whether each is harness-scoped. Session deletion (`clearSession` on the host's delete event) depends on this list being complete to remove the session's rows from every table. Startup and background maintenance do not infer session deletion from absence in a local host store.

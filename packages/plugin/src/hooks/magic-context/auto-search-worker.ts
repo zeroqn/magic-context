@@ -30,6 +30,7 @@ serveWorkerJobs<AutoSearchWorkerInput>(async (initial, port) => {
         { setEmbeddingSessionBusy },
         { getHarness, setHarness },
         { Database, registerSqliteDiagnosticSink },
+        { applyContextJournalMode },
         { log },
     ] = await Promise.all([
         import("../../features/magic-context/memory/embedding-backfill"),
@@ -41,6 +42,7 @@ serveWorkerJobs<AutoSearchWorkerInput>(async (initial, port) => {
         import("../../shared/embedding-activity"),
         import("../../shared/harness"),
         import("../../shared/sqlite"),
+        import("../../features/magic-context/storage-db"),
         import("../../shared/logger"),
     ]);
     // Workers have their own module globals; session rows must retain their owner's
@@ -79,6 +81,11 @@ serveWorkerJobs<AutoSearchWorkerInput>(async (initial, port) => {
     // embedding snapshot and reset its query dimensions before running search.
     db = new Database(input.path, input.job === "backfill" ? undefined : { readonly: true });
     db.exec("PRAGMA busy_timeout = 250");
+    // A backfill job opens read-write; it must make the same journal-mode decision as
+    // every other writer instead of letting the file's WAL mode stand on a mount that
+    // cannot support it. A search-only job is read-only and must not switch the mode.
+    if (input.job === "backfill")
+        applyContextJournalMode(db, input.path, false, input.platform ?? process.platform);
     // The backfill connection writes, so it takes the macOS checkpoint pragma.
     // The full context policy would also switch journal mode and synchronous
     // here; the backfill keeps its existing settings and takes only the pragma.
