@@ -435,7 +435,7 @@ export function migrateAndCheckRecoveredDatabase(
 
         const schemaVersionBefore = getPersistedSchemaVersion(db);
         beforeMigrate?.(schemaVersionBefore);
-        initializeDatabase(db);
+        initializeDatabase(db, undefined, path);
         runMigrations(db);
         ensureContextStoreUuid(db);
         const schemaVersionAfter = getPersistedSchemaVersion(db);
@@ -483,7 +483,7 @@ function prepareFreshDatabase(path: string): SalvageResult {
         closeSync(seedFd);
         db = new Database(path);
         const schemaVersionBefore = getPersistedSchemaVersion(db);
-        initializeDatabase(db);
+        initializeDatabase(db, undefined, path);
         runMigrations(db);
         ensureContextStoreUuid(db);
         const schemaVersionAfter = getPersistedSchemaVersion(db);

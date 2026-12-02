@@ -34,7 +34,7 @@ serveWorkerJobs<MigrationWorkerData>(async (data, port) => {
         let db: Database | undefined;
         try {
             db = new Database(data.dbPath);
-            initializeDatabase(db, data.busyTimeoutMs);
+            initializeDatabase(db, data.busyTimeoutMs, data.dbPath);
             await runMigrationsWithRetry(db, {
                 // Report the wait so the boot deadline keeps counting it: a lock held
                 // by another process is the stuck case the deadline exists to bound.
