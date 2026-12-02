@@ -9607,6 +9607,13 @@ function maybeFireHistorian(args: {
 				emergencyTailScale,
 				recovery: historianStateSnapshot.needsEmergencyRecovery,
 				liftLivePromptFloor,
+				// The same scoped floor the pass's boundary used (derived at the top of
+				// the pass from the live entry ids). Without it this resolution scans
+				// every tag in the session — the boundary only indexes the live slice,
+				// and a message the scoped map misses degrades to live tokenization of
+				// the same content, so the cut point stays byte-identical
+				// (storage-stalls-review.test.ts proves the equivalence).
+				taggerFloor: args.taggerFloor,
 			}),
 		);
 	// `stale` is the snapshot a historian run is refreshing. Only a snapshot the
