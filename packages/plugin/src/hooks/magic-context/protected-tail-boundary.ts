@@ -904,13 +904,15 @@ export function resolveBoundaryContext(args: {
     liftLivePromptFloor?: boolean;
     cacheNamespace?: string;
     /**
-     * Tagger load-scoping floor (OpenCode only). When > 0, the stored-token map
-     * is loaded only for tags at/above this floor (the live wire) instead of
-     * scanning the whole session's tags (~100k rows → ~50ms every pass). The
-     * boundary only indexes the live slice (all >= floor), and any slice message
-     * the scoped map misses degrades to live tokenization of the same content,
-     * so the cut point is byte-identical. Omit / 0 = full scan (Pi, recomp,
-     * tests) — unchanged.
+     * Tagger load-scoping floor. When > 0, the stored-token map is loaded only for
+     * tags at/above this floor (the live wire) instead of scanning the whole
+     * session's tags (~100k rows → ~50ms every pass). The boundary only indexes the
+     * live slice (all >= floor), and any slice message the scoped map misses
+     * degrades to live tokenization of the same content, so the cut point is
+     * byte-identical (proved by storage-stalls-review.test.ts). Passed by the
+     * OpenCode trigger and by Pi's pass and historian trigger (derived from the live
+     * entry ids); omit / 0 = full scan, which remains the fallback for recomp and
+     * tests.
      */
     taggerFloor?: number;
     /** Pass-owned session_meta values; refreshed by the caller on the next pass. */
