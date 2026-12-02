@@ -6,7 +6,10 @@ import { pathToFileURL } from "node:url";
 import { Database } from "../../shared/sqlite";
 import { closeQuietly } from "../../shared/sqlite-helpers";
 import { createTestTempDirFromPath } from "../../shared/test-temp-dir";
-import { __setMigrationWorkerEntryForTests } from "./migration-worker-client";
+import {
+    __setMigrationWorkerEntryForTests,
+    runMigrationsOffThread,
+} from "./migration-worker-client";
 import { __getMainThreadMigrationBodyCountForTests, MIGRATIONS } from "./migrations";
 import { closeDatabase, openDatabase, openDatabaseAsync } from "./storage-db";
 
@@ -182,5 +185,52 @@ describe("startup migrations run on a worker thread", () => {
         expect(await opening).not.toBeNull();
         // Once the startup open has finished, the synchronous path reuses its handle.
         expect(openDatabase(dbPath)).not.toBeNull();
+    });
+    test("the worker leaves a store the opener placed in the rollback journal out of WAL", async () => {
+        // Regression: the worker used to call initializeDatabase without the store
+        // path, so it asserted WAL on every filesystem — including the mounts where
+        // this plugin documents WAL as unsafe. A fresh worker (not the shared pool) is
+        // what carries the forced policy here, because a pooled worker keeps the
+        // environment it was created with.
+        const entry = join(root, "journal-worker.ts");
+        writeFileSync(
+            entry,
+            `import ${JSON.stringify(new URL("./migration-worker.ts", import.meta.url).href)};`,
+        );
+        __setMigrationWorkerEntryForTests(pathToFileURL(entry));
+        process.env.MAGIC_CONTEXT_JOURNAL_MODE = "delete";
+        try {
+            const dbPath = join(root, "worker-journal.db");
+            // A store an older build (or a CLI tool) left in WAL: the worker must
+            // convert it, not merely avoid asserting WAL itself.
+            const seeded = new Database(dbPath);
+            try {
+                seeded.exec("PRAGMA journal_mode=WAL");
+                seeded.exec("CREATE TABLE seeded(value TEXT)");
+            } finally {
+                closeQuietly(seeded);
+            }
+            await runMigrationsOffThread({
+                dbPath,
+                busyTimeoutMs: 5000,
+                sqlitePragmaConfig: { cacheSizeMb: 64, mmapSizeMb: 0 },
+            });
+            const probe = new Database(dbPath, { readonly: true });
+            try {
+                const row = probe.prepare("PRAGMA journal_mode").get() as Record<string, unknown>;
+                expect(String(row.journal_mode ?? Object.values(row)[0]).toLowerCase()).toBe(
+                    "delete",
+                );
+                // FULL, not NORMAL: NORMAL is corruption-safe only because of WAL.
+                const sync = probe.prepare("PRAGMA synchronous").get() as Record<string, unknown>;
+                expect(Number(sync.synchronous ?? Object.values(sync)[0])).toBe(2);
+            } finally {
+                closeQuietly(probe);
+            }
+            expect(existsSync(`${dbPath}-wal`)).toBe(false);
+        } finally {
+            delete process.env.MAGIC_CONTEXT_JOURNAL_MODE;
+            __setMigrationWorkerEntryForTests(null);
+        }
     });
 });

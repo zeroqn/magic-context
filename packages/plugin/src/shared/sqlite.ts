@@ -1236,6 +1236,69 @@ export function isTransientSqliteError(error: unknown): boolean {
     );
 }
 
+/**
+ * Write barrier for a store that could not be taken out of WAL mode on a filesystem
+ * where WAL's assumptions do not hold (see `wal-filesystem.ts`).
+ *
+ * WAL needs a `-shm` region every connection sees coherently and fsync ordering that
+ * reaches the medium. Where neither can be verified, SQLite's own cross-process
+ * writer arbitration is no longer trustworthy, and concurrent instances turn that
+ * into a damaged file rather than a lost commit. A connection that cannot move the
+ * file to the rollback journal therefore keeps reading (a saved replay still serves a
+ * turn) but must not write until a later attempt converts the store.
+ *
+ * The barrier is per connection because the journal mode is per file: every opener
+ * that runs the decision installs its own, and every write-capable opener runs it.
+ */
+export interface JournalWriteBarrier {
+    /** The store this connection serves. */
+    path: string;
+    /** The filesystem that cannot support WAL, or the reason it was assumed. */
+    filesystem: string;
+    /** The journal mode the store is still in. */
+    mode: string;
+    /** The last conversion failure, for the operator reading the log or the refusal. */
+    detail: string;
+}
+
+const journalWriteBarriers = new WeakMap<Database, JournalWriteBarrier>();
+
+/** Refusal raised when a write reaches a connection whose store could not leave WAL. */
+export class JournalUnsafeStoreError extends Error {
+    readonly code = "MC_JOURNAL_UNSAFE";
+    readonly barrier: JournalWriteBarrier;
+    constructor(barrier: JournalWriteBarrier) {
+        super(
+            `Magic Context can write to ${barrier.path} only in the rollback journal, ` +
+                `and this connection is still in journal_mode=${barrier.mode}: ` +
+                `${barrier.filesystem} cannot support WAL safely (${barrier.detail}). ` +
+                "Writes stay refused to protect the store; reads and saved replay continue. " +
+                "Close every harness, then open one again to convert the store, and the rest may start.",
+        );
+        this.name = "JournalUnsafeStoreError";
+        this.barrier = barrier;
+    }
+}
+
+export function setJournalWriteBarrier(db: Database, barrier: JournalWriteBarrier): void {
+    journalWriteBarriers.set(db, barrier);
+}
+
+/** Clear the barrier and report whether one was set, so callers log only real transitions. */
+export function clearJournalWriteBarrier(db: Database): boolean {
+    return journalWriteBarriers.delete(db);
+}
+
+export function getJournalWriteBarrier(db: Database): JournalWriteBarrier | null {
+    return journalWriteBarriers.get(db) ?? null;
+}
+
+/** Throw before any BEGIN when this connection's store is still in an unsafe journal mode. */
+export function assertJournalWriteAllowed(db: Database): void {
+    const barrier = journalWriteBarriers.get(db);
+    if (barrier !== undefined) throw new JournalUnsafeStoreError(barrier);
+}
+
 export class SqliteAcquisitionBusyError extends Error {
     readonly code = "SQLITE_BUSY";
     readonly stage: string;
@@ -1467,6 +1530,7 @@ function writerCaller(): string {
  * Resolves with the `performance.now()` time at which BEGIN IMMEDIATE succeeded,
  * so a caller timing its transaction measures the hold, not the wait for the lock. */
 export async function beginSqliteWriterAsync(db: Database, site: string): Promise<number> {
+    assertJournalWriteAllowed(db);
     const started = performance.now();
     let attempts = 0;
     for (;;) {
@@ -1524,8 +1588,11 @@ export async function withAsyncPrivilegedWriter<T>(
     );
     let attempts = 0;
     for (;;) {
+        // Cancellation and supersession win over the store's state: a pass that no
+        // longer owns its turn must abort, not refuse on a barrier it will never use.
         options.signal?.throwIfAborted();
         options.assertCurrentPass?.();
+        assertJournalWriteAllowed(db);
         attempts++;
         let entered = false;
         try {
@@ -1603,6 +1670,7 @@ function isInTransaction(db: Database): boolean {
  * flag, so an inner scope releasing does not drop permission out from under its caller.
  */
 export function withPrivilegedWriter<T>(db: Database, operation: () => T): T {
+    assertJournalWriteAllowed(db);
     const previousDepth = privilegeDepth.get(db) ?? 0;
     const nested = isInTransaction(db);
     const savepoint = "mc_privilege_scope";

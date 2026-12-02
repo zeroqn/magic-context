@@ -31,6 +31,7 @@ import {
     readProcessProbeEvidence,
 } from "../../shared/rpc-utils";
 import {
+    clearJournalWriteBarrier,
     createSqliteTurnDatabase,
     Database,
     detectSqliteRuntime,
@@ -38,6 +39,7 @@ import {
     isTransientSqliteError,
     registerSlowWriteReporter,
     registerSqliteDiagnosticSink,
+    setJournalWriteBarrier,
     withoutSqliteTransformPass,
     withSqliteBackgroundWriter,
 } from "../../shared/sqlite";
@@ -1469,29 +1471,242 @@ function journalMode(db: Database): string {
     }
 }
 
+/** The journal mode a store must use where WAL's assumptions do not hold. */
+const ROLLBACK_JOURNAL = "delete";
+
+/** Retry spacing after a conversion could not be made, and how many retries follow. */
+const JOURNAL_CONVERSION_RETRY_MS = 2_000;
+/** How long one attempt may wait for the lock before the retry timer takes over. */
+const JOURNAL_CONVERSION_ATTEMPT_TIMEOUT_MS = 1_000;
+const JOURNAL_CONVERSION_MAX_ATTEMPTS = 30;
+
 /** Paths whose rollback-journal fallback this process has already logged. */
 const reportedRollbackJournal = new Set<string>();
+/** Paths already logged as held in WAL on a filesystem where WAL cannot be trusted. */
+const reportedJournalHold = new Set<string>();
+/** Whether a pathless opener has been reported (once per process). */
+let reportedUnattributedJournal = false;
+
+/** Per-connection conversion state: a retry is pending while the write barrier is up. */
+interface JournalConversion {
+    attempts: number;
+    dbPath: string;
+    unsafeFilesystem: string;
+    timer?: ReturnType<typeof setTimeout>;
+}
+const journalConversions = new WeakMap<Database, JournalConversion>();
+
+/**
+ * The filesystem whose WAL mode cannot be trusted for this store, or null when WAL is
+ * safe — including when the mount table cannot be read at all, since that answer must
+ * never be decided by a failed lookup.
+ *
+ * `MAGIC_CONTEXT_JOURNAL_MODE=delete` forces the rollback journal for a store the
+ * detection cannot classify: macOS has no `/proc/self/mounts`, and a network mount can
+ * carry a filesystem type this list has no corruption evidence about. `=wal` falls
+ * through to the detected answer and can never weaken it.
+ */
+function resolveJournalUnsafeFilesystem(dbPath: string): string | null {
+    const detected = detectWalUnsafeFilesystem(dbPath);
+    if (detected !== null) return detected;
+    if (process.env.MAGIC_CONTEXT_JOURNAL_MODE?.trim().toLowerCase() === ROLLBACK_JOURNAL) {
+        return "MAGIC_CONTEXT_JOURNAL_MODE=delete";
+    }
+    return null;
+}
+
+/** The connection's busy timeout in milliseconds, or null when it cannot be read. */
+function readBusyTimeout(db: Database): number | null {
+    try {
+        const row = db.prepare("PRAGMA busy_timeout").get() as Record<string, unknown> | undefined;
+        const value = row === undefined ? undefined : Object.values(row)[0];
+        const timeout = Number(value);
+        return Number.isFinite(timeout) ? timeout : null;
+    } catch {
+        return null;
+    }
+}
+
+function reportUnattributedJournalOpener(): void {
+    if (reportedUnattributedJournal) return;
+    reportedUnattributedJournal = true;
+    log(
+        "[magic-context] journal mode not asserted: an opener did not name its store path, so its filesystem cannot be checked and WAL must not be assumed",
+    );
+}
+
+/**
+ * Hold this connection's writes while the store is still in WAL on a filesystem whose
+ * WAL cannot be trusted.
+ *
+ * WAL needs a `-shm` region every connection sees coherently, and fsync ordering that
+ * reaches the medium. Where neither holds, the damage is a malformed file rather than
+ * a lost commit. Every write-capable opener installs its own barrier, so a store that
+ * several harnesses share in an unsafe mode cannot be written by any of them until one
+ * of them converts it.
+ */
+function holdJournalWrites(
+    db: Database,
+    dbPath: string,
+    unsafeFilesystem: string,
+    mode: string,
+    detail: string,
+): void {
+    try {
+        // Belt and braces: a write that reaches SQLite outside the managed writer stops
+        // here too, and every managed writer refuses through the barrier it names.
+        db.exec("PRAGMA query_only=1");
+    } catch {
+        // A handle that cannot even set this still refuses through its barrier.
+    }
+    setJournalWriteBarrier(db, { path: dbPath, filesystem: unsafeFilesystem, mode, detail });
+    if (!reportedJournalHold.has(dbPath)) {
+        reportedJournalHold.add(dbPath);
+        log(
+            `[magic-context] WARNING ${unsafeFilesystem} cannot support SQLite WAL, but ${dbPath} is still in journal_mode=${mode}: writes are refused until one connection can convert the store (${detail}). Reads and saved replay continue.`,
+        );
+    }
+}
+
+/** End the hold once the store is in the rollback journal, and honour a pending retry. */
+function releaseJournalWrites(db: Database, dbPath: string): void {
+    const conversion = journalConversions.get(db);
+    if (conversion?.timer !== undefined) clearTimeout(conversion.timer);
+    journalConversions.delete(db);
+    const held = clearJournalWriteBarrier(db);
+    try {
+        db.exec("PRAGMA query_only=0");
+    } catch {
+        // A closed handle needs no release.
+    }
+    if (held) {
+        log(`[magic-context] ${dbPath} left WAL for journal_mode=delete: writes resumed`);
+    }
+}
+
+/** Log the rollback-journal decision once per process and path. */
+function reportRollbackJournal(dbPath: string, unsafeFilesystem: string): void {
+    if (reportedRollbackJournal.has(dbPath)) return;
+    reportedRollbackJournal.add(dbPath);
+    log(
+        `[magic-context] ${unsafeFilesystem} cannot support SQLite WAL: using journal_mode=delete with synchronous=FULL for ${dbPath}`,
+    );
+}
+
+/**
+ * Move the file to the rollback journal, or hold writes and retry.
+ *
+ * The conversion needs the exclusive lock, so it fails while a sibling connection is
+ * committing or holding a read transaction, and the wait it may make is not uniformly
+ * bounded. Measured 2026-12-02 on a shared mount: a sibling process committing every
+ * 100 ms refused the switch in 2 ms although busy_timeout was 5000 ms, while a sibling
+ * connection inside this process held it for the full 5051 ms before answering. The
+ * same conversion then took 40 ms once the store was quiet. So each attempt is bounded
+ * below and retried on a timer: a multi-harness store converts as soon as every other
+ * connection pauses.
+ *
+ * The attempt needs writes enabled, so `query_only` is cleared for this synchronous
+ * span and reinstated if it fails. No other write can slip in: SQLite calls here are
+ * synchronous and this connection is not shared with another thread.
+ */
+function convertToRollbackJournal(
+    db: Database,
+    dbPath: string,
+    unsafeFilesystem: string,
+    attempt = 1,
+): boolean {
+    try {
+        db.exec("PRAGMA query_only=0");
+    } catch {
+        // The handle is closed; stop the retry chain.
+        journalConversions.delete(db);
+        return false;
+    }
+    // The attempt is bounded: a store held by another connection can answer SQLITE_BUSY
+    // only after the busy timeout, and boot must not wait a full five seconds for a
+    // conversion the retry timer will make later anyway. The caller's timeout is
+    // restored whatever the outcome, so a worker that runs at zero keeps its zero.
+    const previousTimeout = readBusyTimeout(db);
+    let failure: unknown;
+    try {
+        if (previousTimeout !== null) {
+            db.exec(
+                `PRAGMA busy_timeout=${Math.min(JOURNAL_CONVERSION_ATTEMPT_TIMEOUT_MS, previousTimeout)}`,
+            );
+        }
+        db.exec("PRAGMA synchronous=FULL");
+        db.exec(`PRAGMA journal_mode=${ROLLBACK_JOURNAL.toUpperCase()}`);
+    } catch (error) {
+        failure = error;
+    } finally {
+        if (previousTimeout !== null) {
+            try {
+                db.exec(`PRAGMA busy_timeout=${previousTimeout}`);
+            } catch {
+                // A handle that cannot restore its timeout is closing anyway.
+            }
+        }
+    }
+    if (journalMode(db) === ROLLBACK_JOURNAL) {
+        reportRollbackJournal(dbPath, unsafeFilesystem);
+        releaseJournalWrites(db, dbPath);
+        return true;
+    }
+    const detail = getErrorMessage(failure ?? new Error("journal mode unchanged"));
+    holdJournalWrites(db, dbPath, unsafeFilesystem, journalMode(db), detail);
+    if (attempt < JOURNAL_CONVERSION_MAX_ATTEMPTS) {
+        const conversion: JournalConversion = {
+            attempts: attempt + 1,
+            dbPath,
+            unsafeFilesystem,
+        };
+        journalConversions.set(db, conversion);
+        conversion.timer = setTimeout(() => {
+            conversion.timer = undefined;
+            convertToRollbackJournal(db, dbPath, unsafeFilesystem, conversion.attempts);
+        }, JOURNAL_CONVERSION_RETRY_MS);
+        // A pending retry must never keep a host process alive.
+        conversion.timer.unref?.();
+    }
+    return false;
+}
+
+/** Test seam: run this connection's pending conversion attempt now, as its timer would. */
+export function __runJournalConversionRetryForTests(db: Database): boolean {
+    const conversion = journalConversions.get(db);
+    if (conversion === undefined) return false;
+    if (conversion.timer !== undefined) clearTimeout(conversion.timer);
+    journalConversions.delete(db);
+    return convertToRollbackJournal(
+        db,
+        conversion.dbPath,
+        conversion.unsafeFilesystem,
+        conversion.attempts,
+    );
+}
 
 /**
  * Choose the journal mode for this connection's filesystem.
  *
- * Exported because the store is opened by more than the boot path: a worker
- * thread, the per-turn transform-decision writer and the CLI each take their
- * own connection to the same file. Journal mode is a property of the *file*,
- * not of the connection, so one opener that asserts WAL puts the whole store
- * back into it — measured 2026-11-24 on a virtiofs mount: the boot open logged
- * `journal_mode=delete`, and the same file carried a `-wal` again minutes
- * later. Every opener calls this rather than the WAL-only pragma helper.
+ * Exported because the store is opened by more than the boot path: a worker thread, the
+ * per-turn transform-decision writer, a background search worker and the CLI each take
+ * their own connection to the same file. Journal mode is a property of the *file*, not
+ * of the connection, so one opener that asserts WAL puts the whole store back into it —
+ * measured 2026-11-24 on a virtiofs mount: the boot open logged `journal_mode=delete`,
+ * and the same file carried a `-wal` again minutes later. Every writer calls this
+ * rather than the WAL-only pragma helper, and every caller names its store path.
  *
- * On a filesystem where WAL's assumptions do not hold (see `wal-filesystem.ts`)
- * the rollback journal is the only durable choice, and it MUST be paired with
- * `synchronous=FULL`: `NORMAL` is documented as corruption-safe *because of*
- * WAL, so carrying it over to a rollback journal would reintroduce the torn
- * pages this fallback exists to prevent.
+ * On a filesystem where WAL's assumptions do not hold (see `wal-filesystem.ts`) the
+ * rollback journal is the only durable choice, and it MUST be paired with
+ * `synchronous=FULL`: `NORMAL` is documented as corruption-safe *because of* WAL, so
+ * carrying it over to a rollback journal would reintroduce the torn pages this fallback
+ * exists to prevent. Several harnesses may share the store: the first one that finds
+ * the store quiet converts it, and each connection holds its writes (see
+ * `holdJournalWrites`) until that happens.
  *
- * `dbPath` is undefined only for callers that open the database themselves
- * (tests, CLI tools) rather than through an open path that owns the file; those
- * keep WAL, since this module cannot vouch for a path it was not given.
+ * `dbPath` is undefined only for callers that open the database themselves (tests,
+ * diagnostic tools) rather than through an open path that owns the file. Those keep
+ * their own mode: a caller that did not name its store must not assume WAL for it.
  */
 export function applyContextJournalMode(
     db: Database,
@@ -1499,52 +1714,27 @@ export function applyContextJournalMode(
     readonly = false,
 ): void {
     if (dbPath === undefined) {
-        configureContextDatabasePragmas(db, readonly);
+        reportUnattributedJournalOpener();
         return;
     }
-    const unsafeFilesystem = detectWalUnsafeFilesystem(dbPath);
+    const unsafeFilesystem = resolveJournalUnsafeFilesystem(dbPath);
     if (unsafeFilesystem === null) {
         configureContextDatabasePragmas(db, readonly);
         return;
     }
-    // A read-only inspection cannot switch the file's mode, and must not try:
-    // its job is to report the store, not to change it.
+    // A read-only inspection cannot switch the file's mode, and must not try: its job
+    // is to report the store, not to change it.
     if (readonly) return;
     db.exec("PRAGMA synchronous=FULL");
-    // Only ask for the mode when it is not already in force: a journal-mode
-    // change needs the exclusive lock, and a sibling process writing right now
-    // should not be able to make this open fail over a switch already made.
-    if (journalMode(db) !== "delete") {
-        try {
-            db.exec("PRAGMA journal_mode=DELETE");
-        } catch (error) {
-            log(
-                `[magic-context] could not switch ${dbPath} to journal_mode=delete: ${getErrorMessage(error)}`,
-            );
-        }
-    }
-    const mode = journalMode(db);
-    if (mode === "delete") {
-        // Once per process and path: the per-turn decision writer would otherwise
-        // repeat this line on every turn, and nothing about it can change while
-        // the store stays on this one mount.
-        if (!reportedRollbackJournal.has(dbPath)) {
-            reportedRollbackJournal.add(dbPath);
-            log(
-                `[magic-context] ${unsafeFilesystem} cannot support SQLite WAL: using journal_mode=delete with synchronous=FULL for ${dbPath}`,
-            );
-        }
+    // Only ask for the mode when it is not already in force: a journal-mode change
+    // needs the exclusive lock, and a sibling process writing right now should not be
+    // able to make this open fail over a switch already made.
+    if (journalMode(db) === ROLLBACK_JOURNAL) {
+        reportRollbackJournal(dbPath, unsafeFilesystem);
+        releaseJournalWrites(db, dbPath);
         return;
     }
-    // The switch needs the exclusive lock and could not take it: either a sibling
-    // process is mid-write, or this process still holds an earlier connection —
-    // bun:sqlite leaves the WAL and its locks behind when a prepared statement
-    // outlives close(), where node:sqlite releases them. Never fail the open over
-    // this, and never claim the durability that was not established. The next
-    // open retries the switch.
-    log(
-        `[magic-context] WARNING ${unsafeFilesystem} cannot support SQLite WAL, but ${dbPath} is still in journal_mode=${mode}: durability is not guaranteed until a connection can take the database to itself`,
-    );
+    convertToRollbackJournal(db, dbPath, unsafeFilesystem);
 }
 
 export function initializeDatabase(
