@@ -6814,7 +6814,15 @@ export function registerPiContextHandler(
 					elapsedMs: fitPredictionMs + (performance.now() - fitCopyStart),
 					extra: inputForFitReclaim ? "snapshot" : "no-snapshot",
 				});
+			// Two marks split the stage's cost: building the arguments (which takes
+			// the whole-message copies above) and the pipeline itself. Every child
+			// stage the pipeline logs lands inside `pipelineExecute`, so the four
+			// numbers together account for `runPipeline` instead of leaving its
+			// larger half unattributed.
+			logTransformTiming(sessionId, "pipelineArgPrep", tRunPipeline);
+			const tPipelineExecute = performance.now();
 			let result = await budget.waitMandatory(runPipeline(pipelineArgs));
+			logTransformTiming(sessionId, "pipelineExecute", tPipelineExecute);
 			thinkingFitInputObserverForTests?.({
 				sessionId,
 				held: pipelineArgs.signedThinkingHold === true,
