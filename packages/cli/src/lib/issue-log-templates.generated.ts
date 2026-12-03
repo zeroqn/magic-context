@@ -3392,6 +3392,8 @@ const TEMPLATE_DATA = [
 "configAdoptedAt",
 "CONTEXT REFUSED",
 "host_compaction",
+"pipelineArgPrep",
+"pipelineExecute",
 "pp.tailBaseline",
 "tag.deriveOwner",
 "tagSnapshotSync",
