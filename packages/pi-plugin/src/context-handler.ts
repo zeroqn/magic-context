@@ -4832,14 +4832,28 @@ export function registerPiContextHandler(
 	pi: ExtensionAPI,
 	baseOptions: PiContextHandlerOptions,
 	cloneInheritance?: PiCloneInheritanceDeps,
-): {
-	refusalCounts: ProviderRefusalCounts;
+): ProviderRefusalCounts & {
+	/**
+	 * Run one context pass against a foreign `ctx`, for a session another instance
+	 * owns (zeroqn/pi's `.scratch/child-surface/`): a bound child is served by the
+	 * registry facade and never reaches Pi's `context` hook, so the facade needs the
+	 * pass itself rather than a second registration.
+	 *
+	 * It rides on the counts object rather than in a tuple so `registerPiContextHandler`
+	 * keeps upstream's return contract — `counts.latest`, `counts.refusal` and
+	 * `counts.forget` are read straight off the return value by the refusal tests.
+	 */
 	runContextPass: (
 		event: ContextEvent,
 		ctx: ExtensionContext,
 	) => Promise<{ messages: ContextEvent["messages"] } | undefined>;
 } {
-	const refusalCounts = new ProviderRefusalCounts();
+	const refusalCounts = new ProviderRefusalCounts() as ProviderRefusalCounts & {
+		runContextPass: (
+			event: ContextEvent,
+			ctx: ExtensionContext,
+		) => Promise<{ messages: ContextEvent["messages"] } | undefined>;
+	};
 	const tagger = createTagger();
 	// Capture the lifetime before the guarded hook can wait for foreground admission.
 	const cloneSessionsByPass = new WeakMap<PiContextBudget, PiCloneSession>();
@@ -8743,7 +8757,8 @@ export function registerPiContextHandler(
 	log(
 		"[magic-context][pi] registered context handler (tagging + drops + nudges)",
 	);
-	return { refusalCounts, runContextPass };
+	refusalCounts.runContextPass = runContextPass;
+	return refusalCounts;
 }
 
 /**

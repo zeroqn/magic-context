@@ -4,8 +4,6 @@ import type {
 	ExtensionCommandContext,
 	ExtensionUIContext,
 } from "@earendil-works/pi-coding-agent";
-import { __resetPiRegistryForTests, registerPiRegistry } from "../pi-registry";
-import { __resetTodoSettleForTests, noteTodoWrite } from "../pi-todo-settle";
 import {
 	getOrCreateSessionMeta,
 	updateSessionMeta,
@@ -16,6 +14,8 @@ import {
 	cleanupTestTempDir,
 	createTestTempDir,
 } from "@magic-context/core/shared/test-temp-dir";
+import { __resetPiRegistryForTests, registerPiRegistry } from "../pi-registry";
+import { __resetTodoSettleForTests, noteTodoWrite } from "../pi-todo-settle";
 import { createTestDb } from "../test-utils.test";
 import {
 	__resetTodoSnapshotsForTests,
