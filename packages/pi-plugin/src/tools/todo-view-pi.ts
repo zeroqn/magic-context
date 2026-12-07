@@ -12,7 +12,6 @@ import {
 } from "@magic-context/core/hooks/magic-context/todo-view";
 import { sessionLog } from "@magic-context/core/shared/logger";
 import { isTransientSqliteError } from "@magic-context/core/shared/sqlite";
-import { canRenderPiRows, truncateToWidth } from "../pi-tui-compat";
 import { isBoundChild } from "../pi-registry";
 import {
 	decideTodoSettle,

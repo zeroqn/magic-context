@@ -5,6 +5,7 @@ import {
 import { onNoteTrigger } from "@magic-context/core/hooks/magic-context/note-nudger";
 import { normalizeTodoStateJson } from "@magic-context/core/hooks/magic-context/todo-view";
 import { BoundedSessionMap } from "@magic-context/core/shared/bounded-session-map";
+import { noteTodoWrite } from "./pi-todo-settle";
 import {
 	parseTodos,
 	rememberTodowriteToolCallTodos,
@@ -60,6 +61,9 @@ function applyCompatiblePiTodoCapture(
 		capture: CompatiblePiTodoCapture;
 	},
 ): void {
+	// The run's own record of "the list was written", on both call routes and whichever config is in
+	// force: the boundary nudge exists for the runs where this never happened (`pi-todo-settle.ts`).
+	noteTodoWrite(args.sessionId);
 	rememberTodowriteToolCallTodos(args.toolCallId, args.capture.todos);
 	if (args.todowriteEnabled) {
 		setTodoSnapshot(args.sessionId, args.capture.todos);
