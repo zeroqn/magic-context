@@ -368,7 +368,11 @@ describe("source contract: peek-then-drain in before_agent_start (system prompt)
 		const capture = stripComments(
 			readFileSync(join(import.meta.dir, "todo-capture-pi.ts"), "utf-8"),
 		);
-		expect(code).toContain('event.toolName === "todowrite"');
+		// The name-keyed branch is `observePiToolCallStart`'s, not an `if` inlined in the
+		// `tool_execution_start` handler: one observer serves Pi's dispatch and a
+		// cell-routed call alike (`.scratch/one-tool-surface/` tickets 01/02), so the
+		// guard is asserted where it is now written.
+		expect(code).toContain('args.name === "todowrite"');
 		expect(capture).toContain('b.name !== "todowrite"');
 		expect(code).not.toContain("^todo.*write");
 		expect(capture).not.toContain("^todo.*write");
