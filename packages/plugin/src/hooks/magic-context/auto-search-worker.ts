@@ -81,6 +81,7 @@ serveWorkerJobs<AutoSearchWorkerInput>(async (initial, port) => {
     // embedding snapshot and reset its query dimensions before running search.
     db = new Database(input.path, input.job === "backfill" ? undefined : { readonly: true });
     db.exec("PRAGMA busy_timeout = 250");
+    if (persistent && input.job === "search") keepWorkerMemoryEmbeddings(db);
     // A backfill job opens read-write; it must make the same journal-mode decision as
     // every other writer instead of letting the file's WAL mode stand on a mount that
     // cannot support it. A search-only job is read-only and must not switch the mode.
