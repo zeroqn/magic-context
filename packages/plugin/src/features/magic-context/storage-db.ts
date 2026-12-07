@@ -35,6 +35,7 @@ import {
     createSqliteTurnDatabase,
     Database,
     detectSqliteRuntime,
+    getSqliteDatabasePath,
     hasSqliteTurnDeadlineRouting,
     isTransientSqliteError,
     registerSlowWriteReporter,
@@ -1704,20 +1705,27 @@ export function __runJournalConversionRetryForTests(db: Database): boolean {
  * the store quiet converts it, and each connection holds its writes (see
  * `holdJournalWrites`) until that happens.
  *
- * `dbPath` is undefined only for callers that open the database themselves (tests,
- * diagnostic tools) rather than through an open path that owns the file. Those keep
- * their own mode: a caller that did not name its store must not assume WAL for it.
+ * `dbPath` is optional for callers that open the database themselves (tests,
+ * diagnostic tools) rather than through an open path that owns the file. The
+ * connection names its file anyway, so the mode is decided from the handle rather
+ * than left as-is: leaving a new file in its default rollback journal made a later
+ * opener on a WAL-safe mount rewrite page 1 just to switch it, which changes the
+ * store's bytes during what its caller believed was a read (measured 2026-12-07 on
+ * the cli `doctor merge-identities` refusal tests). Only a connection with no file of
+ * its own — `:memory:`, or a VFS that reports none — keeps its mode, because there is
+ * nothing on disk to decide about.
  */
 export function applyContextJournalMode(
     db: Database,
     dbPath: string | undefined,
     readonly = false,
 ): void {
-    if (dbPath === undefined) {
+    const storePath = dbPath ?? storePathOfHandle(db);
+    if (storePath === undefined) {
         reportUnattributedJournalOpener();
         return;
     }
-    const unsafeFilesystem = resolveJournalUnsafeFilesystem(dbPath);
+    const unsafeFilesystem = resolveJournalUnsafeFilesystem(storePath);
     if (unsafeFilesystem === null) {
         configureContextDatabasePragmas(db, readonly);
         return;
@@ -1730,11 +1738,20 @@ export function applyContextJournalMode(
     // needs the exclusive lock, and a sibling process writing right now should not be
     // able to make this open fail over a switch already made.
     if (journalMode(db) === ROLLBACK_JOURNAL) {
-        reportRollbackJournal(dbPath, unsafeFilesystem);
-        releaseJournalWrites(db, dbPath);
+        reportRollbackJournal(storePath, unsafeFilesystem);
+        releaseJournalWrites(db, storePath);
         return;
     }
-    convertToRollbackJournal(db, dbPath, unsafeFilesystem);
+    convertToRollbackJournal(db, storePath, unsafeFilesystem);
+}
+
+/**
+ * The file a connection is talking to, when it has one. `:memory:` and a handle whose
+ * constructor was never seen answer `null`, which is the only case left where the mode
+ * cannot be decided.
+ */
+function storePathOfHandle(db: Database): string | undefined {
+    return getSqliteDatabasePath(db) ?? undefined;
 }
 
 export function initializeDatabase(
