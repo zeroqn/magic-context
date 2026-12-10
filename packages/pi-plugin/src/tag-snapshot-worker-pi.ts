@@ -13,6 +13,7 @@ import { Database, type Statement } from "@magic-context/core/shared/sqlite";
 import { exitOnWorkerClose } from "@magic-context/core/shared/worker-shutdown";
 import { encodePiHydrationOperation } from "./tag-snapshot-codec-pi";
 import {
+	endPiPageReadTransaction,
 	PI_FALLBACK_ROW_COLUMNS,
 	PI_FALLBACK_ROW_PREDICATE,
 	type PiSnapshotTag,
@@ -174,7 +175,7 @@ serveWorkerJobs<PiHydrationRequest>(async (request, port) => {
 				) as Record<string, unknown>[];
 				connection.exec("COMMIT");
 			} catch (error) {
-				connection.exec("ROLLBACK");
+				endPiPageReadTransaction(connection);
 				throw error;
 			} finally {
 				maxReadTransactionMs = Math.max(
