@@ -28,6 +28,7 @@ import {
 	__setPiTagSnapshotWorkerForTests,
 	createPiTagSnapshotCandidate,
 	drainPiTagSnapshotSession,
+	endPiPageReadTransaction,
 	ensurePiTagSnapshotReady,
 	getPiTagSnapshotView,
 	loadPiTagSnapshotCandidate,
@@ -115,6 +116,28 @@ it("candidate exposes neither stream until both end markers arrive", () => {
 	});
 	expect(() => candidate.end("fallback")).toThrow("duplicate fallback end");
 	expect(() => candidate.finish()).toThrow("incomplete candidate");
+});
+
+it("a page cleanup never replaces the statement's own error", () => {
+	// SQLite can end the page's transaction itself, and the ROLLBACK that follows
+	// then throws "cannot rollback - no transaction is active". Reporting that
+	// message hid the statement's error from the refusal and from the log.
+	const ended = {
+		exec(_sql: string) {
+			throw new Error("cannot rollback - no transaction is active");
+		},
+	};
+	expect(() => endPiPageReadTransaction(ended)).not.toThrow();
+
+	// The guard must still close a transaction that is open.
+	const db = new Database(":memory:");
+	try {
+		db.exec("BEGIN");
+		endPiPageReadTransaction(db);
+		expect(db.inTransaction).toBe(false);
+	} finally {
+		db.close();
+	}
 });
 
 it("hydration publishes an empty complete session", async () => {

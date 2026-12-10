@@ -23,6 +23,23 @@ import {
 	startPiTagSnapshotWorker,
 } from "./tag-snapshot-worker-client-pi";
 
+/**
+ * End the read transaction of one hydration page after its statement failed.
+ *
+ * SQLite ends a transaction on its own for some errors (SQLITE_BUSY, SQLITE_IOERR,
+ * SQLITE_FULL, SQLITE_NOMEM). The ROLLBACK that followed such an error then failed
+ * with "cannot rollback - no transaction is active", and the worker reported that
+ * message as its failure reason, so the refusal and the log named the cleanup
+ * instead of the statement that failed. A failed cleanup has nothing to add.
+ */
+export function endPiPageReadTransaction(connection: Pick<Database, "exec">): void {
+	try {
+		connection.exec("ROLLBACK");
+	} catch {
+		// The transaction is already gone; the caller throws the page's own error.
+	}
+}
+
 /** Connection-local tag revisions avoid invalidating snapshots for unrelated metadata writes. */
 export function createPiTagSnapshotReader(db: Database) {
 	const existing = readers.get(db);
