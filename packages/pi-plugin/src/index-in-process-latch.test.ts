@@ -1203,7 +1203,7 @@ describe("Pi system-prompt section injection (#649)", () => {
 			systemPrompt: "BASE PROMPT",
 			systemPromptOptions: { sections: {} as Record<string, string> },
 		};
-		await runtime.emitPiEvent("before_agent_start", event, ctx);
+		const results = await runtime.emitPiEvent("before_agent_start", event, ctx);
 
 		// The guidance block must land in the shared sections map — not in a
 		// forced prompt, which Pi would render INSTEAD of the sections and
@@ -1214,11 +1214,12 @@ describe("Pi system-prompt section injection (#649)", () => {
 		expect(event.systemPromptOptions.sections.later_ext).toBe(
 			"<later-ext>snapshot</later-ext>",
 		);
+		expect(results).toEqual([undefined, undefined]);
 
 		await runtime.emitPiEvent("session_shutdown", {}, ctx);
 	}, 20_000);
 
-	it("keeps the forced-prompt fallback on hosts without a sections API (Oh My Pi)", async () => {
+	it("does not force a prompt on hosts without a sections API (Oh My Pi)", async () => {
 		isolateXdgEnv();
 		delete process.env[MAGIC_CONTEXT_PI_SUBAGENT_ENV];
 		const runtime = createCountingPi();
@@ -1226,27 +1227,19 @@ describe("Pi system-prompt section injection (#649)", () => {
 		const ctx = {
 			cwd: process.cwd(),
 			hasUI: false,
-			sessionManager: { getSessionId: () => "ses-omp-fallback" },
+			sessionManager: { getSessionId: () => "ses-omp-no-sections" },
 			ui: { setStatus() {} },
 		};
 		await runtime.emitPiEvent("session_start", {}, ctx);
 
-		// Oh My Pi's before_agent_start event has no systemPromptOptions
-		// (verified on Oh My Pi 18.2.6 and 18.8.7): the handler must not throw
-		// and must keep injecting via a forced prompt return, or requests
-		// would go out with no guidance block at all.
 		const event = {
 			type: "before_agent_start",
 			prompt: "hello",
 			systemPrompt: "BASE PROMPT",
 		};
 		const results = await runtime.emitPiEvent("before_agent_start", event, ctx);
-		const forced = results.find(
-			(r): r is { systemPrompt: string } =>
-				typeof r === "object" && r !== null && "systemPrompt" in r,
-		);
-		expect(forced?.systemPrompt).toContain("BASE PROMPT");
-		expect(forced?.systemPrompt).toContain("## Magic Context");
+		expect(results).toEqual([undefined]);
+		expect("systemPromptOptions" in event).toBe(false);
 
 		await runtime.emitPiEvent("session_shutdown", {}, ctx);
 	}, 20_000);

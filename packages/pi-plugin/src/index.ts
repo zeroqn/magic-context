@@ -2986,12 +2986,20 @@ async function startPiMagicContextRuntime(
 						promptSurfaceModelKey,
 					);
 
+			// The pinned Pi types predate sections. Without that API, do not
+			// inject a block or include it in the reference prompt's hash.
+			const promptOptions:
+				| (NonNullable<typeof event.systemPromptOptions> & {
+						sections?: Record<string, string>;
+				  })
+				| undefined = event.systemPromptOptions;
+			const hostSections = promptOptions?.sections;
 			const block = buildMagicContextBlock({
 				db,
 				cwd: currentProject.projectDir,
 				sessionId,
 				memoryEnabled: effectiveConfig.memory.enabled,
-				includeGuidance: true,
+				includeGuidance: Boolean(hostSections),
 				protectedTags: effectiveConfig.protected_tags,
 				// Read from the session's tool list every turn: another extension
 				// can remove ctx_reduce or put it back, and a spawned Oh My Pi
@@ -3027,47 +3035,14 @@ async function startPiMagicContextRuntime(
 				existingSystemPrompt: event.systemPrompt,
 			});
 
-			// Compose the reference system prompt (base prompt from Pi +
-			// our magic-context block) for hash detection. We always run
-			// hash detection on the composed string so even sessions with
-			// no data block (e.g. memories disabled, no docs, no key
-			// files) still get hash-change tracking.
+			// Pi renders event.systemPrompt on access. Read it before adding
+			// the section so the reference prompt includes the block only once.
 			const composedPrompt = composeMagicContextSystemPrompt(
 				event.systemPrompt,
 				block,
 			);
-
-			// Inject through the host's structured sections API when it has
-			// one. On Pi, returning `systemPrompt` from before_agent_start
-			// makes the host replace the WHOLE prompt with opaque text:
-			// sections set by later-registered extensions are then still
-			// recorded in the transcript but never sent to the provider
-			// (Pi renders forceSystemPrompt instead of the structured
-			// sections), so any extension registered after us silently
-			// loses its system-prompt section. Oh My Pi's before_agent_start
-			// event has no systemPromptOptions at all, and Pi releases
-			// before 0.87 have no `sections` field, so the forced prompt
-			// return below remains the only injection path on those hosts.
-			// The plugin compiles against Pi 0.83 types, which predate
-			// `sections`; the widened type below describes newer hosts
-			// without claiming the field always exists.
-			const promptOptions:
-				| (NonNullable<typeof event.systemPromptOptions> & {
-						sections?: Record<string, string>;
-				  })
-				| undefined = event.systemPromptOptions;
-			const hostSections = promptOptions?.sections;
-			if (block && hostSections) {
-				hostSections.magic_context = block;
-			}
-
-			if (!sessionId) {
-				// No session id yet — inject without cache logic. The
-				// next turn (with a session id) will compute the first
-				// hash and set sticky date.
-				if (block && !hostSections) return { systemPrompt: composedPrompt };
-				return;
-			}
+			if (block && hostSections) hostSections.magic_context = block;
+			if (!sessionId) return;
 
 			const result = processSystemPromptForCache({
 				db,
@@ -3095,18 +3070,6 @@ async function startPiMagicContextRuntime(
 			if (isCacheBusting) {
 				clearSystemPromptRefresh(sessionId);
 			}
-
-			// On hosts with a sections API (Pi) the block already went
-			// out as a structured section above; returning a forced
-			// prompt here would hide later extensions' sections from the
-			// provider. Only hosts without that API
-			// (Oh My Pi) still need the forced return. Pi's prompt has
-			// no `Today's date:` line for processSystemPromptForCache
-			// to freeze, so dropping the force there loses nothing.
-			if (hostSections) {
-				return;
-			}
-			return { systemPrompt: result.systemPrompt };
 		} catch (error) {
 			warn("failed to build magic-context block:", error);
 			return;
