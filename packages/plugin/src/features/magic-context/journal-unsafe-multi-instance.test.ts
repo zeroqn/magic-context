@@ -85,7 +85,7 @@ describe("several harnesses sharing a store that cannot support WAL", () => {
             __setMountTableReaderForTests(() => VIRTIOFS);
             const db = new Database(dbPath);
             try {
-                initializeDatabase(db, 5000, dbPath);
+                initializeDatabase(db, 5000, undefined, dbPath);
                 createPrivilegeTable(db);
                 db.exec("CREATE TABLE probe(id INTEGER PRIMARY KEY, value TEXT)");
                 db.exec("INSERT INTO probe(id, value) VALUES (1, 'row-1')");
@@ -165,7 +165,7 @@ describe("several harnesses sharing a store that cannot support WAL", () => {
             const second = new Database(dbPath);
             const blocker = new Database(dbPath);
             try {
-                initializeDatabase(first, 5000, dbPath);
+                initializeDatabase(first, 5000, undefined, dbPath);
                 createPrivilegeTable(first);
                 first.exec("CREATE TABLE probe(id INTEGER PRIMARY KEY)");
                 for (const handle of [first, second]) {
@@ -225,7 +225,7 @@ describe("several harnesses sharing a store that cannot support WAL", () => {
             __setMountTableReaderForTests(() => LOCAL_DISK);
             const db = new Database(dbPath);
             try {
-                initializeDatabase(db, 5000, dbPath);
+                initializeDatabase(db, 5000, undefined, dbPath);
                 expect(modeName(db)).toBe("delete");
                 expect(syncName(db)).toBe(2);
                 expect(getJournalWriteBarrier(db)).toBeNull();

@@ -104,7 +104,7 @@ describe("sqlite tuning pragmas", () => {
             setSqlitePragmaConfig({ cacheSizeMb: 64, mmapSizeMb: 512 });
             const db = open(dbPath);
             try {
-                initializeDatabase(db, 5000, dbPath);
+                initializeDatabase(db, 5000, undefined, dbPath);
                 expect(
                     String(
                         (db.prepare("PRAGMA journal_mode").get() as Record<string, unknown>)
