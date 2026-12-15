@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
-import { __setPiHarnessKindForTesting } from "./pi-harness-kind";
 import {
 	__test,
 	clearPiContextReceipt,
 	registerPiGuardedContext,
 } from "./pi-context-refusal";
+import { __setPiHarnessKindForTesting } from "./pi-harness-kind";
 import { PiStorageBusyError } from "./pi-raw-fallback";
 
 const SESSION = "auto-continuation";
@@ -13,7 +13,10 @@ function harness() {
 	__setPiHarnessKindForTesting("pi");
 	const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
 	const refusals: string[] = [];
-	const sent: Array<{ message: Record<string, unknown>; options: Record<string, unknown> }> = [];
+	const sent: Array<{
+		message: Record<string, unknown>;
+		options: Record<string, unknown>;
+	}> = [];
 	let idle = true;
 	let aborts = 0;
 	let refusal: unknown = new PiStorageBusyError();
@@ -27,10 +30,14 @@ function harness() {
 	};
 	registerPiGuardedContext(
 		{
-			on: (name: string, handler: (event: unknown, ctx: unknown) => unknown) => {
+			on: (
+				name: string,
+				handler: (event: unknown, ctx: unknown) => unknown,
+			) => {
 				handlers.set(name, handler);
 			},
-			appendEntry: (_type: string, data: { message: string }) => refusals.push(data.message),
+			appendEntry: (_type: string, data: { message: string }) =>
+				refusals.push(data.message),
 			sendMessage: (
 				message: Record<string, unknown>,
 				options: Record<string, unknown>,
@@ -56,7 +63,8 @@ function harness() {
 		},
 		context: () => emit("context", { messages: [] }),
 		settled: (aborted = true) => emit("agent_settled", { aborted }),
-		userPrompt: () => emit("before_agent_start", { messageType: "user", prompt: "hi" }),
+		userPrompt: () =>
+			emit("before_agent_start", { messageType: "user", prompt: "hi" }),
 		shutdown: () => emit("session_shutdown", {}),
 		get aborts() {
 			return aborts;
@@ -64,7 +72,8 @@ function harness() {
 	};
 }
 
-const settle = (ms = 30) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+const settle = (ms = 30) =>
+	new Promise<void>((resolve) => setTimeout(resolve, ms));
 let restoreDelays: (() => void) | undefined;
 
 afterEach(() => {

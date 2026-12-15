@@ -32,7 +32,9 @@ import {
  * message as its failure reason, so the refusal and the log named the cleanup
  * instead of the statement that failed. A failed cleanup has nothing to add.
  */
-export function endPiPageReadTransaction(connection: Pick<Database, "exec">): void {
+export function endPiPageReadTransaction(
+	connection: Pick<Database, "exec">,
+): void {
 	try {
 		connection.exec("ROLLBACK");
 	} catch {
