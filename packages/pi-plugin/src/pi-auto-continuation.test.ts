@@ -88,7 +88,8 @@ test("a busy-store refusal continues the turn automatically once the run settles
 		{
 			message: {
 				customType: "magic-context-auto-retry",
-				content: "continue",
+				content:
+					"<system-reminder>\nMagic Context did not send the previous request because context preparation failed. Continue the task from where you left off; do not repeat work that already completed.\n</system-reminder>",
 				display: false,
 			},
 			options: { triggerTurn: true },

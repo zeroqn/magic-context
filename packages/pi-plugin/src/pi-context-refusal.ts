@@ -97,7 +97,11 @@ const MAX_UNSENDABLE_NONCES_PER_SESSION = 32;
  * the count again; past the last delay the refusal stands on its own.
  */
 const AUTO_RETRY_CUSTOM_TYPE = "magic-context-auto-retry";
-const AUTO_RETRY_PROMPT = "continue";
+const AUTO_RETRY_PROMPT =
+	"<system-reminder>\n" +
+	"Magic Context did not send the previous request because context preparation failed. " +
+	"Continue the task from where you left off; do not repeat work that already completed.\n" +
+	"</system-reminder>";
 let piAutoRetryDelaysMs: readonly number[] = [1_500, 5_000];
 
 export { PiContextSupersededError } from "./pi-context-budget";
