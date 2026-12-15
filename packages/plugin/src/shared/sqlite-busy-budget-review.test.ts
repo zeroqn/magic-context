@@ -44,7 +44,7 @@ for (const method of ["run", "get", "all"] as const) {
                 (statement, api) => statement === sql && api === method,
                 (timeout) => {
                     // End the reader between the real zero-wait failure and the native retry.
-                    if (timeout === 2000) reader?.exec("COMMIT");
+                    if (timeout === 100) reader?.exec("COMMIT");
                 },
             );
             probeToRestore = probe;
@@ -54,7 +54,7 @@ for (const method of ["run", "get", "all"] as const) {
             reader = new NativeDatabase(path);
             reader.exec("BEGIN; SELECT * FROM result");
             expect(() => withSqliteTransformPass(() => statement[method]())).not.toThrow();
-            expect(probe.timeouts).toEqual([0, 2000]);
+            expect(probe.timeouts).toEqual([0, 100]);
             expect(reader.inTransaction).toBe(false);
             expect(db.prepare("SELECT * FROM result").all()).toEqual([{ id: 1, n: 1 }]);
             expect(db.inTransaction).toBe(false);
@@ -74,7 +74,7 @@ test("a rollback-journal commit BUSY runs exec once and can be retried after the
     try {
         const attempt = () => withSqliteTransformPass(() => db.exec(sql));
         expect(attempt).toThrow(SqliteAcquisitionBusyError);
-        expect(probe.timeouts).toEqual([2000]);
+        expect(probe.timeouts).toEqual([100]);
         expect(db.prepare("SELECT * FROM result").all()).toEqual([{ id: 1, n: 0 }]);
         expect(db.inTransaction).toBe(false);
         locker.release();
@@ -165,7 +165,7 @@ for (const location of ["main", "aux"] as const) {
                     expect(() => withSqliteTransformPass(() => statement.all())).toThrow(
                         SqliteAcquisitionBusyError,
                     );
-                    expect(probe.timeouts).toEqual([0, 2000]);
+                    expect(probe.timeouts).toEqual([0, 100]);
                     expect(
                         main.db.prepare(`SELECT * FROM ${location}.result ORDER BY id`).all(),
                     ).toEqual(before);
@@ -210,7 +210,7 @@ test("an attached DML-only committed prefix is not replayed after a later BUSY",
         });
         expect(main.db.prepare("SELECT n FROM free.result").get()).toEqual({ n: 1 });
         expect(main.db.prepare("SELECT n FROM blocked.result").get()).toEqual({ n: 0 });
-        expect(probe.timeouts).toEqual([2000]);
+        expect(probe.timeouts).toEqual([100]);
     } finally {
         locker.release();
         expect(await locker.exited).toBe(0);
@@ -299,7 +299,7 @@ test("a BUSY from an AFTER trigger writing an attached database rolls back the o
         expect(() => withSqliteTransformPass(() => statement.all())).toThrow(
             SqliteAcquisitionBusyError,
         );
-        expect(probe.timeouts).toEqual([0, 2000]);
+        expect(probe.timeouts).toEqual([0, 100]);
         expect(main.db.prepare("SELECT n FROM main.result").get()).toEqual({ n: 0 });
         expect(main.db.prepare("SELECT n FROM aux.attached_result").get()).toEqual({ n: 0 });
         expect(main.db.inTransaction).toBe(false);
