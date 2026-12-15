@@ -1569,7 +1569,7 @@ describe("Pi Magic Context commands", () => {
 			const exec = db.exec.bind(db);
 			const transactions: string[] = [];
 			spyOn(db, "exec").mockImplementation((sql) => {
-				if (stopping && !committed) {
+				if (stopping && !committed && !sql.startsWith("PRAGMA busy_timeout=")) {
 					transactions.push(sql);
 					if (sql === "COMMIT") committed = true;
 				}

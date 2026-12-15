@@ -647,10 +647,11 @@ it("settles a first before_agent_start without a parent silently", async () => {
 			try {
 				await emit("before_agent_start", beforeEvent);
 				// The existing system-prompt metadata bootstrap is the only transaction.
-				expect(statements.mock.calls.flat()).toEqual([
-					"BEGIN IMMEDIATE",
-					"COMMIT",
-				]);
+				expect(
+					statements.mock.calls
+						.flat()
+						.filter((sql) => !String(sql).startsWith("PRAGMA busy_timeout=")),
+				).toEqual(["BEGIN IMMEDIATE", "COMMIT"]);
 				expect(
 					log.mock.calls.filter(([line]) =>
 						line.includes("clone-inheritance:"),

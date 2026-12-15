@@ -322,12 +322,9 @@ describe("stopped rebuild promotion", () => {
                 promoteRecompStaging(db, sessionId, holder, carry),
             );
             expect(result).toBe("would-shrink");
-            expect(tx.mock.calls).toEqual([
-                ["BEGIN IMMEDIATE"],
-                ["ROLLBACK"],
-                ["BEGIN IMMEDIATE"],
-                ["ROLLBACK"],
-            ]);
+            expect(
+                tx.mock.calls.filter(([sql]) => !String(sql).startsWith("PRAGMA busy_timeout=")),
+            ).toEqual([["BEGIN IMMEDIATE"], ["ROLLBACK"], ["BEGIN IMMEDIATE"], ["ROLLBACK"]]);
             expect(reads).toHaveLength(13);
             expect(reads.every((read) => !read.locked)).toBe(true);
             expect(getCompartments(db, sessionId)[1]?.startMessageId).toBe("m4");

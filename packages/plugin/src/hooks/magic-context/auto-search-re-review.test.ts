@@ -185,11 +185,11 @@ test("re-review control: exhausted publication budget returns no hint without wa
             ok: false,
             kind: "storage-busy",
         });
-        expect(probe.timeouts).toEqual([5000]);
+        expect(probe.timeouts).toEqual([25]);
         expect(probe.errors).toEqual([expect.objectContaining({ code: "SQLITE_BUSY" })]);
         await clock.advance(1);
         expect(persistAutoSearchDecision(db, "spent", decision, 0)).toBeNull();
-        expect(probe.timeouts).toEqual([5000]);
+        expect(probe.timeouts).toEqual([25]);
         expect(getAutoSearchHintDecisions(db, "before")).toEqual([]);
         expect(getAutoSearchHintDecisions(db, "spent")).toEqual([]);
 

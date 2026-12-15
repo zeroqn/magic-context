@@ -686,22 +686,39 @@ describe("issue 904: the Pi extension's own sites", () => {
 		expect(all).toContain("ctx_reduce");
 		const withoutReduce = all.filter((name) => name !== "ctx_reduce");
 		try {
-			// Guidance: before_agent_start reads the session's tool list.
+			// Guidance: before_agent_start reads the session's tool list and writes
+			// its block into the host's structured sections map.
 			runtime.setActive(all);
+			const withEvent = {
+				systemPrompt: BASE_PROMPT,
+				systemPromptOptions: { sections: {} as Record<string, string> },
+			};
 			const [withGuidance] = (await runtime.emit(
 				"before_agent_start",
-				{ systemPrompt: BASE_PROMPT },
+				withEvent,
 				ctxFor("ext-guidance-with"),
 			)) as Array<{ systemPrompt?: string } | undefined>;
-			expect(withGuidance?.systemPrompt).toContain("ctx_reduce");
+			expect(withGuidance).toBeUndefined();
+			expect(withEvent.systemPromptOptions.sections.magic_context).toContain(
+				"ctx_reduce",
+			);
 			runtime.setActive(withoutReduce);
+			const withoutEvent = {
+				systemPrompt: BASE_PROMPT,
+				systemPromptOptions: { sections: {} as Record<string, string> },
+			};
 			const [withoutGuidance] = (await runtime.emit(
 				"before_agent_start",
-				{ systemPrompt: BASE_PROMPT },
+				withoutEvent,
 				ctxFor("ext-guidance-without"),
 			)) as Array<{ systemPrompt?: string } | undefined>;
-			expect(withoutGuidance?.systemPrompt).toContain("## Magic Context");
-			expect(withoutGuidance?.systemPrompt).not.toContain("ctx_reduce");
+			expect(withoutGuidance).toBeUndefined();
+			expect(withoutEvent.systemPromptOptions.sections.magic_context).toContain(
+				"## Magic Context",
+			);
+			expect(
+				withoutEvent.systemPromptOptions.sections.magic_context,
+			).not.toContain("ctx_reduce");
 
 			// The in-turn reminder on a tool result.
 			const toolResult = {
