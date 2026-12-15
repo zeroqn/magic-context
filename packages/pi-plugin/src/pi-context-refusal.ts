@@ -94,7 +94,9 @@ const MAX_UNSENDABLE_NONCES_PER_SESSION = 32;
  * context hook no deadline, so a refusal there is a capacity failure. The
  * refusal aborts the run; this hidden message restarts it the way a user prompt
  * of "continue" does. A user prompt cancels the pending continuation and starts
- * the count again; past the last delay the refusal stands on its own.
+ * the count again; past the last delay the refusal stands on its own. Five
+ * retries cover roughly 3.5 minutes: each refusal took a fresh 25 s pass, and
+ * the delays add up to 66.5 s more.
  */
 const AUTO_RETRY_CUSTOM_TYPE = "magic-context-auto-retry";
 const AUTO_RETRY_PROMPT =
@@ -102,7 +104,9 @@ const AUTO_RETRY_PROMPT =
 	"Magic Context did not send the previous request because context preparation failed. " +
 	"Continue the task from where you left off; do not repeat work that already completed.\n" +
 	"</system-reminder>";
-let piAutoRetryDelaysMs: readonly number[] = [1_500, 5_000];
+let piAutoRetryDelaysMs: readonly number[] = [
+	1_500, 5_000, 10_000, 20_000, 30_000,
+];
 
 export { PiContextSupersededError } from "./pi-context-budget";
 

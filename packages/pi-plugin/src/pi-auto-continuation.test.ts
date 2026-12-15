@@ -98,24 +98,26 @@ test("a busy-store refusal continues the turn automatically once the run settles
 });
 
 test("automatic continuation is bounded and a user prompt starts the count again", async () => {
-	restoreDelays = __test.setPiAutoRetryDelays([5]);
+	restoreDelays = __test.setPiAutoRetryDelays([5, 5]);
 	const h = harness();
+	// Each refusal consumes one delay from the schedule.
+	for (let attempt = 1; attempt <= 2; attempt++) {
+		await h.context();
+		h.settled(true);
+		await settle();
+		expect(h.sent).toHaveLength(attempt);
+	}
+	// The schedule is spent: the refusal stands until the user acts.
 	await h.context();
 	h.settled(true);
 	await settle();
-	expect(h.sent).toHaveLength(1);
-	// The automatic run is refused too: the single delay is spent, so the
-	// refusal stands until the user acts.
-	await h.context();
-	h.settled(true);
-	await settle();
-	expect(h.sent).toHaveLength(1);
+	expect(h.sent).toHaveLength(2);
 	// A real user prompt is progress: the next refusal gets a continuation again.
 	h.userPrompt();
 	await h.context();
 	h.settled(true);
 	await settle();
-	expect(h.sent).toHaveLength(2);
+	expect(h.sent).toHaveLength(3);
 });
 
 test("a pending continuation is dropped when the session is not idle or shuts down", async () => {
