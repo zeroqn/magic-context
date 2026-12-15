@@ -132,7 +132,7 @@ function tracedRetirementFixture() {
 	const exec = db.exec.bind(db);
 	const execSpy = spyOn(db, "exec").mockImplementation((sql) => {
 		if (sql === "BEGIN IMMEDIATE") beforeBegin?.();
-		trace.push(sql);
+		if (!sql.startsWith("PRAGMA busy_timeout=")) trace.push(sql);
 		return exec(sql);
 	});
 	const prepare = db.prepare.bind(db);

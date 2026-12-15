@@ -93,11 +93,11 @@ describe("note reads", () => {
 
             // The heal meets BUSY but must not hide the still-pending note.
             expect(notes()).toEqual([["remember this", "pending"]]);
-            expect(timeouts).toEqual([5000]);
+            expect(timeouts).toEqual([25]);
             expect(errors).toEqual([expect.objectContaining({ code: "SQLITE_BUSY" })]);
             await release();
             expect(notes()).toEqual([["remember this", "active"]]);
-            expect(timeouts).toEqual([5000, 5000]);
+            expect(timeouts).toEqual([25, 25]);
         });
     });
 

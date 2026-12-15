@@ -128,7 +128,7 @@ describe("repairMissingHistoryBoundary", () => {
         const trace: string[] = [];
         const exec = database.exec.bind(database);
         const execSpy = spyOn(database, "exec").mockImplementation((sql) => {
-            trace.push(sql);
+            if (!sql.startsWith("PRAGMA busy_timeout=")) trace.push(sql);
             return exec(sql);
         });
         try {

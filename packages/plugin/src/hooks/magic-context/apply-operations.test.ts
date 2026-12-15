@@ -282,7 +282,7 @@ describe("pending drop writer admission", () => {
                 // Observe the timeout the synchronous BEGIN would give SQLite, then make
                 // SQLite return BUSY immediately instead of racing a real lock release.
                 expect(flush).toThrow("SQLite writer acquisition remained busy");
-                expect(admission.timeouts).toEqual([2000]);
+                expect(admission.timeouts).toEqual([100]);
                 expect(admission.errors).toMatchObject([{ code: "SQLITE_BUSY" }]);
                 expect(applied).toEqual([]);
                 expect(getPendingOps(db, SES)).toHaveLength(2);

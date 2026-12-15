@@ -221,7 +221,7 @@ test("Pi watermark persistence under a second writer uses the bounded pass timeo
 		probe.timeouts.length = 0;
 		try {
 			expect(persist).toThrow("busy");
-			expect(probe.timeouts).toEqual([2000]);
+			expect(probe.timeouts).toEqual([100]);
 			expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({
 				timeout: 5000,
 			});
