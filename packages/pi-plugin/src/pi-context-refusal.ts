@@ -79,7 +79,7 @@ import {
 	resolveOmpHostVersion,
 	resolvePiHarnessKind,
 } from "./pi-harness-kind";
-import { PiDegradedPassError } from "./pi-raw-fallback";
+import { PiDegradedPassError, PiStorageBusyError } from "./pi-raw-fallback";
 import { legacyTui } from "./pi-tui-compat";
 
 const ENTRY_TYPE = "magic-context-turn-refused";
@@ -89,6 +89,16 @@ const RETRY_MESSAGE =
 export const PI_OMP_CAPTURE_REFUSAL =
 	"Magic Context does not send OMP's auto-learn capture: it carries the raw, unmanaged conversation.";
 const MAX_UNSENDABLE_NONCES_PER_SESSION = 32;
+/**
+ * Automatic continuation after a retryable refusal on plain Pi. Pi gives the
+ * context hook no deadline, so a refusal there is a capacity failure. The
+ * refusal aborts the run; this hidden message restarts it the way a user prompt
+ * of "continue" does. A user prompt cancels the pending continuation and starts
+ * the count again; past the last delay the refusal stands on its own.
+ */
+const AUTO_RETRY_CUSTOM_TYPE = "magic-context-auto-retry";
+const AUTO_RETRY_PROMPT = "continue";
+let piAutoRetryDelaysMs: readonly number[] = [1_500, 5_000];
 
 export { PiContextSupersededError } from "./pi-context-budget";
 
@@ -227,6 +237,14 @@ function finishPiServedRequest(
 	} catch {
 		// Measurement only; never let it affect the turn.
 	}
+}
+
+/** A failure another attempt can clear: an expired pass clock or a busy store. */
+function isRetryableRefusal(error: unknown): boolean {
+	return (
+		error instanceof PiContextDeadlineError ||
+		error instanceof PiStorageBusyError
+	);
 }
 
 function messageKey(message: unknown): string | undefined {
@@ -529,6 +547,20 @@ export function registerPiGuardedContext(
 			lifecycle.set(key, counts);
 		}
 		return counts;
+	};
+	const autoRetries = new Map<
+		string | object,
+		{
+			attempts: number;
+			pending: boolean;
+			timer: ReturnType<typeof setTimeout> | undefined;
+		}
+	>();
+	const cancelAutoRetry = (key: string | object): void => {
+		const state = autoRetries.get(key);
+		if (!state) return;
+		if (state.timer !== undefined) clearTimeout(state.timer);
+		autoRetries.delete(key);
 	};
 	const fenceEnabled = resolvePiHarnessKind() === "omp";
 	const ompVersion = fenceEnabled ? resolveOmpHostVersion() : undefined;
@@ -1079,6 +1111,54 @@ export function registerPiGuardedContext(
 				? piRefusedPayload(operation.refusalMessage ?? RETRY_MESSAGE)
 				: undefined;
 		});
+		// A user prompt is real progress: it cancels a pending continuation and
+		// starts the retry count again.
+		pi.on("before_agent_start", (event, ctx) => {
+			// Hosts before the message-type field fire this only for user prompts.
+			const messageType = (event as { messageType?: unknown }).messageType;
+			if (messageType !== undefined && messageType !== "user") return;
+			cancelAutoRetry(operationKey(ctx));
+		});
+		pi.on("agent_settled", (event, ctx) => {
+			const key = operationKey(ctx);
+			const state = autoRetries.get(key);
+			if (!state?.pending) return;
+			state.pending = false;
+			const aborted = (event as { aborted?: unknown }).aborted;
+			if (aborted === false) return;
+			const delay = piAutoRetryDelaysMs[state.attempts];
+			if (delay === undefined) {
+				cancelAutoRetry(key);
+				return;
+			}
+			state.timer = setTimeout(() => {
+				state.timer = undefined;
+				try {
+					// A run owns the session again, or the session was replaced.
+					if (!ctx.isIdle()) return;
+					state.attempts += 1;
+					log(
+						`[magic-context][pi] automatic continuation ${state.attempts}/${piAutoRetryDelaysMs.length} after a refused turn`,
+					);
+					pi.sendMessage(
+						{
+							customType: AUTO_RETRY_CUSTOM_TYPE,
+							content: AUTO_RETRY_PROMPT,
+							display: false,
+						},
+						{ triggerTurn: true },
+					);
+				} catch (error) {
+					log("[magic-context][pi] automatic continuation failed", error);
+				}
+			}, delay);
+		});
+		pi.on("session_shutdown", () => {
+			for (const state of autoRetries.values()) {
+				if (state.timer !== undefined) clearTimeout(state.timer);
+			}
+			autoRetries.clear();
+		});
 	}
 	if (legacyTui) {
 		const { Text } = legacyTui;
@@ -1301,6 +1381,16 @@ export function registerPiGuardedContext(
 			}
 			active.refused = true;
 			active.refusalMessage = refuse(ctx, budget, error, isOwned);
+			if (isRetryableRefusal(error)) {
+				const key = operationKey(ctx);
+				const state = autoRetries.get(key) ?? {
+					attempts: 0,
+					pending: false,
+					timer: undefined,
+				};
+				state.pending = true;
+				autoRetries.set(key, state);
+			}
 			return { messages: event.messages };
 		} finally {
 			// Side turns have no dispatch receipt. Native Pi has no dispatch
@@ -1309,3 +1399,14 @@ export function registerPiGuardedContext(
 		}
 	});
 }
+
+export const __test = {
+	/** Override the automatic continuation delays for one test; returns a restore function. */
+	setPiAutoRetryDelays(ms: readonly number[]): () => void {
+		const previous = piAutoRetryDelaysMs;
+		piAutoRetryDelaysMs = ms;
+		return () => {
+			piAutoRetryDelaysMs = previous;
+		};
+	},
+};
