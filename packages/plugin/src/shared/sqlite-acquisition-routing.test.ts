@@ -92,7 +92,7 @@ for (const mode of ["default", "immediate", "exclusive", "literal"] as const) {
                 }
             });
             expect(calls).toBe(1);
-            expect(probe.timeouts).toEqual([25, 25, 2000]);
+            expect(probe.timeouts).toEqual([25, 25, 100]);
             expect(begins).toEqual([
                 "BEGIN IMMEDIATE",
                 "BEGIN IMMEDIATE",
@@ -159,7 +159,7 @@ test("exhausted routed acquisition never enters the callback or multiplies privi
             expect(() => withSqliteTransformPass(run)).toThrow("acquisition remained busy");
             expect(callbacks).toBe(0);
         }
-        expect(probe.timeouts).toEqual([2000, 2000]);
+        expect(probe.timeouts).toEqual([100, 100]);
         expect(db.prepare("SELECT * FROM result").all()).toEqual([]);
         locker.release();
         expect(await locker.exited).toBe(0);
@@ -179,7 +179,7 @@ for (const mode of ["run", "get", "all", "exec"] as const) {
         const dir = createTestTempDirFromPath(join(tmpdir(), "mc-autocommit-budget-"));
         const path = join(dir, "context.db");
         let now = 0;
-        const charges = [1999, 1];
+        const charges = [99, 1];
         const probe = observeSqliteBusy(
             (sql, method) =>
                 (method === mode && sql.includes("'blocked'")) ||
@@ -210,9 +210,9 @@ for (const mode of ["run", "get", "all", "exec"] as const) {
                 }
                 expect(() => db.exec("BEGIN IMMEDIATE")).toThrow("acquisition remained busy");
             });
-            // At 1999ms one millisecond remains; at 2000ms neither SQL nor BEGIN may wait.
+            // At 99ms one millisecond remains; at 100ms neither SQL nor BEGIN may wait.
             expect(probe.timeouts).toEqual(
-                mode === "exec" ? [2000, 1, 0, 0] : [0, 2000, 0, 1, 0, 0, 0],
+                mode === "exec" ? [100, 1, 0, 0] : [0, 100, 0, 1, 0, 0, 0],
             );
             expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
             expect(db.prepare("SELECT * FROM result").all()).toEqual([]);

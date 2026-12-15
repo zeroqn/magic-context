@@ -58,7 +58,7 @@ for (const refused of [false, true]) {
                     (sql, method, connection) =>
                         connection === watched && sql === "BEGIN IMMEDIATE" && method === "exec",
                     () => {
-                        now += refused ? 2000 : 1000;
+                        now += refused ? 100 : 50;
                     },
                 );
                 probeToRestore = probe;
@@ -123,17 +123,17 @@ for (const refused of [false, true]) {
                     expect(db.prepare("SELECT * FROM result").all()).toEqual([
                         { value: "managed" },
                     ]);
-                    expect(probe.timeouts).toEqual([2000, 1000]);
+                    expect(probe.timeouts).toEqual([100, 50]);
                 } else {
                     await expect(pass).rejects.toBeInstanceOf(StorageBusyRefusalError);
                     expect(served).toBe(false);
                     expect(refusals).toBe(1);
                     expect(db.prepare("SELECT * FROM result").all()).toEqual([]);
-                    expect(probe.timeouts).toEqual([2000]);
+                    expect(probe.timeouts).toEqual([100]);
                     const busy = diagnostics.filter((line) => line.includes("outcome=busy"));
                     expect(busy).toHaveLength(1);
                     expect(busy[0]).toContain("lane=foreground");
-                    expect(busy[0]).toContain("acquire_ms=2000 attempts=1");
+                    expect(busy[0]).toContain("acquire_ms=100 attempts=1");
                 }
                 expect(db.inTransaction).toBe(false);
                 expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
@@ -224,7 +224,7 @@ for (const refused of [false, true]) {
                 expect(refusals).toBe(1);
                 expect(output.messages[0].parts[0].text).toBe("raw");
             }
-            expect(probe.timeouts).toEqual(refused ? [0, 0, 2000] : [0, 0, 2000, 0]);
+            expect(probe.timeouts).toEqual(refused ? [0, 0, 100] : [0, 0, 100, 0]);
             expect(db.prepare("SELECT * FROM result ORDER BY rowid").all()).toEqual(
                 refused
                     ? [{ value: "uncontended" }]
@@ -278,7 +278,7 @@ test("BUSY autocommit probes do not double-apply INSERT OR IGNORE, UPSERT or RET
                 expect(() => withSqliteTransformPass(() => statement[method]())).toThrow(
                     SqliteAcquisitionBusyError,
                 );
-                expect(probe.timeouts).toEqual([0, 2000]);
+                expect(probe.timeouts).toEqual([0, 100]);
                 expect(db.prepare("SELECT * FROM counter ORDER BY id").all()).toEqual(before);
                 expect(db.inTransaction).toBe(false);
                 expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
@@ -298,7 +298,7 @@ test("BUSY autocommit probes do not double-apply INSERT OR IGNORE, UPSERT or RET
     }
 });
 
-test("many contended autocommit writes share at most two seconds of lock waiting", async () => {
+test("many contended autocommit writes share at most one hundred milliseconds of lock waiting", async () => {
     let now = 0;
     let probeToRestore: ReturnType<typeof observeSqliteBusy> | undefined;
     let opened: ReturnType<typeof fixture> | undefined;
@@ -329,12 +329,10 @@ test("many contended autocommit writes share at most two seconds of lock waiting
                     SqliteAcquisitionBusyError,
                 );
             }
-            // Five charged retries exhaust 2000ms. All later retries must have
-            // zero timeout even though the deadline still offers another 10ms.
-            expect(probe.timeouts).toEqual([
-                ...Array.from({ length: 5 }, () => [0, 10]).flat(),
-                ...Array(6).fill(0),
-            ]);
+            // One charged retry exhausts the shared 100ms allowance. All later
+            // retries must have zero timeout even though the deadline still
+            // offers another 10ms.
+            expect(probe.timeouts).toEqual([0, 10, ...Array(14).fill(0)]);
             expect(db.prepare("SELECT * FROM result").all()).toEqual([]);
             expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
             locker.release();
@@ -377,7 +375,7 @@ test("an exec script charges its single attempt without a zero-wait probe", () =
                 SqliteAcquisitionBusyError,
             );
         });
-        expect(timeouts).toEqual([2000, 5000, 0, 0, 5000]);
+        expect(timeouts).toEqual([100, 5000, 0, 0, 5000]);
         expect(db.prepare("SELECT * FROM result").all()).toEqual([
             { value: "prefix" },
             { value: "suffix" },
@@ -387,6 +385,25 @@ test("an exec script charges its single attempt without a zero-wait probe", () =
         if (blocker.inTransaction) blocker.exec("ROLLBACK");
         blocker.close();
         close();
+    }
+});
+
+test("an unscoped statement waits at most the short cap and restores the timeout", () => {
+    const probe = observeSqliteBusy(
+        (sql, method) => method === "run" && sql.includes("'unscoped'"),
+    );
+    const { db, path, close } = fixture();
+    const blocker = new Database(path);
+    try {
+        blocker.exec("BEGIN IMMEDIATE");
+        expect(() => db.prepare("INSERT INTO result VALUES ('unscoped')").run()).toThrow("locked");
+        expect(probe.timeouts).toEqual([25]);
+        expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
+    } finally {
+        if (blocker.inTransaction) blocker.exec("ROLLBACK");
+        blocker.close();
+        close();
+        probe.restore();
     }
 });
 

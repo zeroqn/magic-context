@@ -1310,7 +1310,8 @@ export class SqliteAcquisitionBusyError extends Error {
 }
 
 const SHORT_BUSY_TIMEOUT_MS = 25;
-const FOREGROUND_IN_PASS_BUSY_TIMEOUT_MS = 2_000;
+/** In-pass lock waiting is shared across a pass. Kept short: a native sleep parks the host's only thread. */
+const FOREGROUND_IN_PASS_BUSY_TIMEOUT_MS = 100;
 const FOREGROUND_ACQUISITION_BUDGET_MS = 16_500;
 /** Waiting this long for the writer lock, or holding it this long, is logged. */
 const SLOW_WRITER_LOG_MS = 100;
@@ -1363,7 +1364,7 @@ function withAutocommitTimeout<T>(db: Database, operation: () => T, singleStatem
     const lease = foregroundWaitLease();
     if (isInTransaction(db)) return operation();
     const scoped = lease || backgroundWriterScope.getStore();
-    const previous = scoped ? pragmaNumber(db, "busy_timeout") : null;
+    const previous = pragmaNumber(db, "busy_timeout");
     const started = performance.now();
     let completed = false;
     const execute = () => {
@@ -1372,7 +1373,14 @@ function withAutocommitTimeout<T>(db: Database, operation: () => T, singleStatem
         return result;
     };
     try {
-        if (!scoped) return execute();
+        if (!scoped) {
+            // Outside a pass, a statement waits at most the short cap. The
+            // boot timeout is for opening and migrating, not for steady writes.
+            if (previous !== null && previous > SHORT_BUSY_TIMEOUT_MS) {
+                db.exec(`PRAGMA busy_timeout=${SHORT_BUSY_TIMEOUT_MS}`);
+            }
+            return execute();
+        }
         if (singleStatement) {
             db.exec("PRAGMA busy_timeout=0");
             try {

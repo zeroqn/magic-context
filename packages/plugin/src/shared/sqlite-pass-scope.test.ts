@@ -255,11 +255,11 @@ test("writer admission does not retry a callback throw after waiting for the per
     }
 });
 
-test("a foreground in-pass writer has bounded 2000ms tolerance and restores its timeout", async () => {
+test("a foreground in-pass writer has bounded 100ms tolerance and restores its timeout", async () => {
     await withHeldWriter(async ({ db, timeouts, release, write, rows }) => {
         const attempt = () => withSqliteTransformPass(() => withPrivilegedWriter(db, write));
         expect(attempt).toThrow(SqliteAcquisitionBusyError);
-        expect(timeouts).toEqual([2000]);
+        expect(timeouts).toEqual([100]);
         expect(rows()).toEqual([]);
         expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
         await release();
@@ -308,15 +308,15 @@ test("ready background publication retries on a timer and retains its write", as
     });
 });
 
-test("an in-pass BEGIN allows 250ms for an independently held writer", async () => {
+test("an in-pass BEGIN is capped by the pass deadline", async () => {
     await withHeldWriter(async ({ db, timeouts, release, write, rows }) => {
         const attempt = () =>
             withSqliteTransformPass(() => {
-                guardSqliteTransformPass({ assert() {}, remainingMs: () => 250 });
+                guardSqliteTransformPass({ assert() {}, remainingMs: () => 50 });
                 withPrivilegedWriter(db, write);
             });
         expect(attempt).toThrow(SqliteAcquisitionBusyError);
-        expect(timeouts).toEqual([250]);
+        expect(timeouts).toEqual([50]);
         expect(rows()).toEqual([]);
         expect(db.prepare("PRAGMA busy_timeout").get()).toEqual({ timeout: 5000 });
         await release();
