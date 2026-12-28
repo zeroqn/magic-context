@@ -7318,6 +7318,38 @@ export function registerPiContextHandler(
 				!sessionMeta.isSubagent &&
 				result.prefixMutationAllowed &&
 				!reduced &&
+				!budget.mayWait
+			) {
+				// The host just froze for most of its own time limit; a search would
+				// have to wait for a worker, and the host would drop this request.
+				try {
+					outputMessages = await runAutoSearchHintForPi({
+						sessionId,
+						db: options.db,
+						messages: outputMessages,
+						entryIds: strictEntryIds,
+						entryIdByRef: result.postCommitEntryIdByRef,
+						options: {
+							enabled: true,
+							scoreThreshold: options.autoSearch.scoreThreshold,
+							minPromptChars: options.autoSearch.minPromptChars,
+							projectPath: projectIdentity,
+						},
+						withoutSearch: true,
+					});
+				} catch (err) {
+					assertCurrentPass();
+					sessionLog(
+						sessionId,
+						`auto-search replay failed: ${err instanceof Error ? err.message : String(err)}`,
+					);
+				}
+			} else if (
+				options.autoSearch?.enabled &&
+				!options.compactionOff &&
+				!sessionMeta.isSubagent &&
+				result.prefixMutationAllowed &&
+				!reduced &&
 				budget.remainingWait() > PI_CONTEXT_BUDGET.searchMs
 			) {
 				guardSqliteTransformPass({

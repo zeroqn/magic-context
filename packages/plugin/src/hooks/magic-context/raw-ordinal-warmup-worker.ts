@@ -175,13 +175,11 @@ serveWorkerJobs<RawOrdinalWarmupInput>(async (input, port) => {
             } else if (input.indexMessage) {
                 const { setHarness } = await import("../../shared/harness");
                 setHarness(input.harness ?? "opencode");
-                const [
-                    { indexMessageInShortChunks, liveWritesOf },
-                    { applyContextJournalMode },
-                ] = await Promise.all([
-                    import("../../features/magic-context/message-index-bounded"),
-                    import("../../features/magic-context/storage-db"),
-                ]);
+                const [{ indexMessageInShortChunks, liveWritesOf }, { applyContextJournalMode }] =
+                    await Promise.all([
+                        import("../../features/magic-context/message-index-bounded"),
+                        import("../../features/magic-context/storage-db"),
+                    ]);
                 applyContextJournalMode(db, input.path);
                 const writer = db;
                 const cancellation = input.indexCancellation
