@@ -226,7 +226,15 @@ for (const warmSnapshot of [true, false]) {
 							},
 						}),
 					);
-					expect(busyTimeouts).toEqual(warmSnapshot ? [0, 1] : [25]);
+					expect(busyTimeouts).toEqual(
+						warmSnapshot
+							? [0, 1]
+							: [
+									PI_CONTEXT_BUDGET.outcomeMs -
+										PI_CONTEXT_BUDGET.completionReserveMs -
+										elapsed,
+								],
+					);
 					expect(admission).not.toHaveBeenCalled();
 					expect(aborted).toBe(true);
 					expect(JSON.stringify(result ?? raw)).not.toContain("§");

@@ -1350,8 +1350,7 @@ export class SqliteAcquisitionBusyError extends Error {
 }
 
 const SHORT_BUSY_TIMEOUT_MS = 25;
-/** In-pass lock waiting is shared across a pass. Kept short: a native sleep parks the host's only thread. */
-const FOREGROUND_IN_PASS_BUSY_TIMEOUT_MS = 100;
+const FOREGROUND_IN_PASS_BUSY_TIMEOUT_MS = 2_000;
 const FOREGROUND_ACQUISITION_BUDGET_MS = 16_500;
 /** Waiting this long for the writer lock, or holding it this long, is logged. */
 const SLOW_WRITER_LOG_MS = 100;
@@ -1404,28 +1403,18 @@ function withAutocommitTimeout<T>(db: Database, operation: () => T, singleStatem
     const lease = foregroundWaitLease();
     if (isInTransaction(db)) return operation();
     const scoped = lease || backgroundWriterScope.getStore();
-    const previous = pragmaNumber(db, "busy_timeout");
+    const previous = scoped ? pragmaNumber(db, "busy_timeout") : null;
     const started = performance.now();
     let completed = false;
-    let wroteTimeout = false;
     const execute = () => {
         const result = operation();
         completed = true;
         return result;
     };
     try {
-        if (!scoped) {
-            // Outside a pass, a statement waits at most the short cap. The
-            // boot timeout is for opening and migrating, not for steady writes.
-            if (previous !== null && previous > SHORT_BUSY_TIMEOUT_MS) {
-                db.exec(`PRAGMA busy_timeout=${SHORT_BUSY_TIMEOUT_MS}`);
-                wroteTimeout = true;
-            }
-            return execute();
-        }
+        if (!scoped) return execute();
         if (singleStatement) {
             db.exec("PRAGMA busy_timeout=0");
-            wroteTimeout = true;
             try {
                 return execute();
             } catch (error) {
@@ -1440,7 +1429,6 @@ function withAutocommitTimeout<T>(db: Database, operation: () => T, singleStatem
             ),
         );
         db.exec(`PRAGMA busy_timeout=${timeout}`);
-        wroteTimeout = true;
         const waitStarted = performance.now();
         try {
             return execute();
@@ -1460,7 +1448,7 @@ function withAutocommitTimeout<T>(db: Database, operation: () => T, singleStatem
         throw error;
     } finally {
         const elapsed = performance.now() - started;
-        if (wroteTimeout && previous !== null) db.exec(`PRAGMA busy_timeout=${previous}`);
+        if (previous !== null) db.exec(`PRAGMA busy_timeout=${previous}`);
         // Native autocommit does not expose the instant its lock was acquired.
         // Label the upper bound so a waiting statement is not blamed as a holder.
         if (elapsed >= SLOW_WRITER_LOG_MS)
